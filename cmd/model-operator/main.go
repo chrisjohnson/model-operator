@@ -104,15 +104,20 @@ func runTANSync(args []string) error {
 	resync := fs.Duration("resync", 30*time.Second, "re-apply this often (repairs a take-a-number restart)")
 	drop := fs.Bool("drop-unmanaged", false, "remove queues that no Model maps to (default: keep them as they are)")
 	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
+	file := fs.String("catalog-file", "", "read `kubectl get hardware,models -o json` from this file instead of the API (sandbox, dry run)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	ctrl.SetLogger(zap.New())
 	tan := &consumer.TAN{BaseURL: *url}
-	return consumer.Watch(ctrl.SetupSignalHandler(), "tan-sync", *namespace, *resync, *metrics, func(ctx context.Context, cat consumer.Catalog) error {
+	apply := func(ctx context.Context, cat consumer.Catalog) error {
 		_, err := consumer.SyncTAN(ctx, tan, cat, *drop)
 		return err
-	})
+	}
+	if *file != "" {
+		return consumer.WatchFile(ctrl.SetupSignalHandler(), *file, *resync, apply)
+	}
+	return consumer.Watch(ctrl.SetupSignalHandler(), "tan-sync", *namespace, *resync, *metrics, apply)
 }
 
 func runLiteLLMSync(args []string) error {
@@ -123,6 +128,7 @@ func runLiteLLMSync(args []string) error {
 	adopt := fs.String("adopt", "", "comma-separated names of existing rows this watcher may take over (a migrated role name)")
 	resync := fs.Duration("resync", 30*time.Second, "re-apply this often")
 	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
+	file := fs.String("catalog-file", "", "read `kubectl get hardware,models -o json` from this file instead of the API (sandbox, dry run)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -138,13 +144,17 @@ func runLiteLLMSync(args []string) error {
 	}
 	ctrl.SetLogger(zap.New())
 	l := &consumer.LiteLLM{BaseURL: *url, Key: key}
-	return consumer.Watch(ctrl.SetupSignalHandler(), "litellm-sync", *namespace, *resync, *metrics, func(ctx context.Context, cat consumer.Catalog) error {
+	apply := func(ctx context.Context, cat consumer.Catalog) error {
 		a, err := consumer.SyncLiteLLM(ctx, l, cat, names)
 		if len(a.Create)+len(a.Update)+len(a.Delete) > 0 || len(a.Conflicts) > 0 {
 			ctrl.Log.Info("litellm", "created", len(a.Create), "updated", len(a.Update), "deleted", len(a.Delete), "conflicts", a.Conflicts)
 		}
 		return err
-	})
+	}
+	if *file != "" {
+		return consumer.WatchFile(ctrl.SetupSignalHandler(), *file, *resync, apply)
+	}
+	return consumer.Watch(ctrl.SetupSignalHandler(), "litellm-sync", *namespace, *resync, *metrics, apply)
 }
 
 // runRenderOpenCode reads `kubectl get hardware,models -n models -o json` on stdin (or --input) and writes the extra
