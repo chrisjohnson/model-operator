@@ -232,3 +232,73 @@ func TestReconcileAgainstARealAPIServer(t *testing.T) {
 	})
 	waitFor(t, "replicas 0", func() bool { return k.Get(ctx, nn(m.Name), dep) == nil && *dep.Spec.Replicas == 0 })
 }
+
+// A server that is up must not be rewritten on every reconcile: each Update of a Deployment bumps its generation (also for an
+// annotation change), the Deployment controller re-adds what we dropped, and the two fight forever (seen in the cluster).
+func TestReconcileDoesNotRewriteAnUpToDateDeployment(t *testing.T) {
+	ctx := context.Background()
+	if err := k.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "weights-stable", Namespace: ns},
+		Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}); err != nil {
+		t.Fatal(err)
+	}
+	m := mk("stable-default")
+	m.Spec.Storage = v1alpha1.StorageSpec{ExistingClaim: "weights-stable"}
+	m.Spec.Artifacts = nil // nothing to download: the server appears at once
+	if err := k.Create(ctx, &v1alpha1.Hardware{ObjectMeta: metav1.ObjectMeta{Name: "stable", Namespace: ns}, Spec: v1alpha1.HardwareSpec{Node: "node-s"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Create(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	nn := types.NamespacedName{Namespace: ns, Name: m.Name}
+	dep := &appsv1.Deployment{}
+	waitFor(t, "deployment", func() bool { return k.Get(ctx, nn, dep) == nil })
+	// play the Deployment controller: add its revision annotation (metadata), as the real one does, and report the rollout done
+	waitFor(t, "kcm annotation", func() bool {
+		if k.Get(ctx, nn, dep) != nil {
+			return false
+		}
+		if dep.Annotations == nil {
+			dep.Annotations = map[string]string{}
+		}
+		dep.Annotations["deployment.kubernetes.io/revision"] = "1"
+		return k.Update(ctx, dep) == nil
+	})
+	waitFor(t, "status", func() bool {
+		if k.Get(ctx, nn, dep) != nil {
+			return false
+		}
+		dep.Status = appsv1.DeploymentStatus{ObservedGeneration: dep.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		return k.Status().Update(ctx, dep) == nil
+	})
+	time.Sleep(500 * time.Millisecond)
+	if err := k.Get(ctx, nn, dep); err != nil {
+		t.Fatal(err)
+	}
+	gen := dep.Generation
+	// five more reconciles of the Model
+	for i := 0; i < 5; i++ {
+		cur := &v1alpha1.Model{}
+		waitFor(t, "touch", func() bool {
+			if k.Get(ctx, nn, cur) != nil {
+				return false
+			}
+			if cur.Annotations == nil {
+				cur.Annotations = map[string]string{}
+			}
+			cur.Annotations["touch"] = fmt.Sprint(i)
+			return k.Update(ctx, cur) == nil
+		})
+		time.Sleep(300 * time.Millisecond)
+	}
+	if err := k.Get(ctx, nn, dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Generation != gen {
+		t.Errorf("the Deployment was rewritten by reconciles that changed nothing: generation %d -> %d", gen, dep.Generation)
+	}
+	if dep.Annotations["deployment.kubernetes.io/revision"] != "1" {
+		t.Errorf("the Deployment controller's annotation was removed: %v", dep.Annotations)
+	}
+}
