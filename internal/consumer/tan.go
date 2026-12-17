@@ -1,0 +1,126 @@
+package consumer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+)
+
+// TANQueue is one entry of take-a-number's set-limits payload. Models nil means "limits only: keep what it serves".
+type TANQueue struct {
+	ID        string   `json:"id"`
+	Limit     int32    `json:"limit"`
+	Unlimited bool     `json:"unlimited,omitempty"`
+	Models    []string `json:"models,omitempty"`
+}
+
+// TANPayload is the body of POST /api/set-limits.
+type TANPayload struct {
+	Queues []TANQueue `json:"queues"`
+}
+
+// TANPlan builds the payload. Queues take-a-number already has but the catalog does not manage (the old strix-apu and
+// r9700-egpu queues, until they are retired) are sent as limits-only entries, because set-limits REMOVES any queue it
+// is not given. drop removes them instead.
+func TANPlan(cat Catalog, existing map[string]TANQueue, drop bool) TANPayload {
+	var p TANPayload
+	managed := map[string]bool{}
+	for _, q := range cat.Queues {
+		managed[q.ID] = true
+		p.Queues = append(p.Queues, TANQueue{ID: q.ID, Limit: q.Limit, Models: q.Models})
+	}
+	if !drop {
+		ids := make([]string, 0, len(existing))
+		for id := range existing {
+			if !managed[id] {
+				ids = append(ids, id)
+			}
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			e := existing[id]
+			p.Queues = append(p.Queues, TANQueue{ID: id, Limit: e.Limit, Unlimited: e.Unlimited})
+		}
+	}
+	return p
+}
+
+// TAN talks to a take-a-number daemon's HTTP API.
+type TAN struct {
+	BaseURL string
+	HTTP    *http.Client
+}
+
+func (t *TAN) client() *http.Client {
+	if t.HTTP != nil {
+		return t.HTTP
+	}
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
+// Existing returns every queue the daemon has, with its limit (limits-only entries keep each queue's model mapping).
+func (t *TAN) Existing(ctx context.Context) (map[string]TANQueue, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(t.BaseURL, "/")+"/api/status", nil)
+	resp, err := t.client().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("take-a-number status: %s", resp.Status)
+	}
+	var body struct {
+		Providers []struct {
+			ID        string `json:"id"`
+			Limit     *int32 `json:"limit"`
+			Unlimited bool   `json:"unlimited"`
+		} `json:"providers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	out := map[string]TANQueue{}
+	for _, p := range body.Providers {
+		q := TANQueue{ID: p.ID, Unlimited: p.Unlimited}
+		if p.Limit != nil {
+			q.Limit = *p.Limit
+		}
+		out[p.ID] = q
+	}
+	return out, nil
+}
+
+// Apply posts the payload.
+func (t *TAN) Apply(ctx context.Context, p TANPayload) error {
+	raw, _ := json.Marshal(p)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(t.BaseURL, "/")+"/api/set-limits", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := t.client().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("take-a-number set-limits: %s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+// SyncTAN applies the catalog. An empty catalog changes nothing (the watcher's safety rule: never act on "nothing").
+func SyncTAN(ctx context.Context, t *TAN, cat Catalog, drop bool) (bool, error) {
+	if len(cat.Queues) == 0 {
+		return false, nil
+	}
+	existing, err := t.Existing(ctx)
+	if err != nil {
+		return false, err
+	}
+	return true, t.Apply(ctx, TANPlan(cat, existing, drop))
+}

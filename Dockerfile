@@ -37,6 +37,9 @@ FROM base AS build
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -ldflags='-s -w' -o /model-operator ./cmd/model-operator
+FROM scratch AS bin
+COPY --from=build /model-operator /model-operator
+
 FROM gcr.io/distroless/static:nonroot AS image
 COPY --from=build /model-operator /model-operator
 USER 65532:65532

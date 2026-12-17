@@ -10,7 +10,21 @@ Design and decisions: `docs/model-operator.md` in [cluster-gitops](https://githu
 Status: **phase 1 core, not deployed.** Implemented and unit-tested: the `Hardware` and `Model` CRDs (CEL-validated), the
 radiance and fake engine adapters, the workload builders (Deployment, Service, config, fetch/prune Jobs) and both
 reconcilers (placement, verified downloads, rollout that waits for verified files, retired-target pruning, status).
-Not yet: the watchers for LiteLLM, take-a-number and OpenCode; download progress; the cluster-gitops app; envtest/cluster rehearsal.
+Also implemented and unit-tested: the three pull consumers (below). Not yet: download progress; the cluster-gitops app
+(`apps/models`); envtest / a cluster rehearsal (the CEL rules in the CRDs have never run against a real API server).
+
+## Consumers (all read the CRs from the Kubernetes API, read-only; each is a subcommand of the same image)
+- `tan-sync`: builds one take-a-number queue per hardware (limit = `Hardware.spec.queue.limit` or the sum of its running
+  models' slots; models = public ids and aliases) and POSTs it to `/api/set-limits` every resync. set-limits **removes any queue it
+  is not given**, so queues the catalog does not manage are re-sent as they are (`--drop-unmanaged` to remove them).
+- `litellm-sync`: creates, updates and deletes LiteLLM rows (`model_info.managed_by = model-operator`; one row per public id and alias).
+  A model is registered when it first becomes ready and keeps its row through restarts; Stopped or deleted removes it. Rows it does
+  not own are never touched unless named in `--adopt` (how a legacy role such as `medium-dense` is taken over). It does nothing when
+  the catalog is empty. The create and delete calls (`POST /model/new`, `POST /model/delete`) are from the docs, not yet exercised
+  against this cluster's LiteLLM; the update call is the one this cluster already uses.
+- `render-opencode`: `kubectl get hardware,models -n models -o json | model-operator render-opencode --output extra.json`, for
+  `OPENCODE_CONFIG` (merges over the global config; checked on OpenCode 1.18.34, where a provider per hardware and a model id
+  of `<hardware>/<name>` load with their limits and capabilities).
 
 ## How a Model is reconciled
 1. Resolve `spec.hardware` to a `Hardware` (node + device) or, failing that, a Node name (CPU-only model).

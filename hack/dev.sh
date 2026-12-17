@@ -3,15 +3,17 @@
 #   hack/dev.sh tidy       go mod tidy  -> go.mod go.sum
 #   hack/dev.sh generate   controller-gen -> api/**/zz_generated.deepcopy.go, config/crd, config/rbac
 #   hack/dev.sh test       go vet + go test (the build fails if a test fails; log in out/test.log)
+#   hack/dev.sh bin        the static binary -> out/model-operator (to run the subcommands in this pod)
 #   hack/dev.sh image      release image build, no push (CI pushes to ghcr)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-target=${1:?usage: hack/dev.sh tidy|generate|test|image}
+target=${1:?usage: hack/dev.sh tidy|generate|test|bin|image}
 rm -rf out && mkdir -p out
 case "$target" in
   tidy)     buildctl build --frontend dockerfile.v0 --local context=. --local dockerfile=. --opt target=tidy --output type=local,dest=out && cp out/go.mod out/go.sum . ;;
   generate) buildctl build --frontend dockerfile.v0 --local context=. --local dockerfile=. --opt target=generate --output type=local,dest=out && cp -r out/api/. api/ && mkdir -p config && cp -r out/config/. config/ ;;
   test)     buildctl build --frontend dockerfile.v0 --local context=. --local dockerfile=. --opt target=test --progress=plain 2>&1 | grep -vE '^#[0-9]+ (DONE|CACHED|\[|sha256|resolve|extracting|transferring)' | tail -80 ;;
+  bin)      buildctl build --frontend dockerfile.v0 --local context=. --local dockerfile=. --opt target=bin --output type=local,dest=out ;;
   image)    buildctl build --frontend dockerfile.v0 --local context=. --local dockerfile=. --opt target=image --output type=image,name=model-operator:dev,push=false ;;
   *) echo "unknown target $target" >&2; exit 2 ;;
 esac
