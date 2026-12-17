@@ -281,13 +281,13 @@ func (r *ModelReconciler) addProgress(ctx context.Context, m *v1alpha1.Model, jo
 	if err != nil || len(pods.Items) == 0 {
 		return
 	}
-	tail := int64(40)
+	tail := int64(2000) // the `fetch <path>` line that names the file was printed once, a long time ago in a long download
 	stream, err := r.Pods.CoreV1().Pods(m.Namespace).GetLogs(pods.Items[len(pods.Items)-1].Name, &corev1.PodLogOptions{TailLines: &tail}).Stream(ctx)
 	if err != nil {
 		return
 	}
 	defer stream.Close()
-	buf, _ := io.ReadAll(io.LimitReader(stream, 16<<10))
+	buf, _ := io.ReadAll(io.LimitReader(stream, 512<<10))
 	p, ok := workload.ParseProgress(string(buf))
 	if !ok {
 		return
