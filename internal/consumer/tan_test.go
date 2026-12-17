@@ -17,10 +17,12 @@ func TestTANPlanKeepsUnmanagedQueues(t *testing.T) {
 	if len(p.Queues) != 3 {
 		t.Fatalf("%+v", p.Queues)
 	}
-	if p.Queues[0].ID != "mana-vault" || p.Queues[0].Limit != 2 || len(p.Queues[0].Models) != 2 {
-		t.Errorf("managed queue = %+v", p.Queues[0])
+	// take-a-number gives a model to the LAST queue listing it: the managed queue goes last so it takes medium-dense over
+	last := p.Queues[len(p.Queues)-1]
+	if last.ID != "mana-vault" || last.Limit != 2 || len(last.Models) != 2 {
+		t.Errorf("managed queue = %+v", last)
 	}
-	for _, q := range p.Queues[1:] {
+	for _, q := range p.Queues[:len(p.Queues)-1] {
 		if q.Models != nil {
 			t.Errorf("unmanaged queue %s must be limits-only (nil models keeps its mapping): %+v", q.ID, q)
 		}
@@ -51,7 +53,7 @@ func TestSyncTAN(t *testing.T) {
 	if ok, err := SyncTAN(context.Background(), tan, cat, false); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if len(posted.Queues) != 3 || posted.Queues[1].ID != "cloud" || !posted.Queues[1].Unlimited || posted.Queues[2].ID != "strix-apu" || posted.Queues[2].Limit != 3 {
+	if len(posted.Queues) != 3 || posted.Queues[0].ID != "cloud" || !posted.Queues[0].Unlimited || posted.Queues[1].ID != "strix-apu" || posted.Queues[1].Limit != 3 || posted.Queues[2].ID != "mana-vault" {
 		t.Errorf("posted = %+v (unlimited and unmanaged queues must be kept: set-limits removes any queue it is not given)", posted)
 	}
 }

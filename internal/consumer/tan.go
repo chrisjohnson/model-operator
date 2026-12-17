@@ -33,8 +33,10 @@ func TANPlan(cat Catalog, existing map[string]TANQueue, drop bool) TANPayload {
 	managed := map[string]bool{}
 	for _, q := range cat.Queues {
 		managed[q.ID] = true
-		p.Queues = append(p.Queues, TANQueue{ID: q.ID, Limit: q.Limit, Models: q.Models})
 	}
+	// take-a-number gives a model to the LAST queue that lists it. Queues it already had and the catalog does not manage are
+	// sent first (limits only: they keep what they serve), so a managed queue that now serves a name (medium-dense moving from
+	// r9700-egpu to mana-vault) takes it over.
 	if !drop {
 		ids := make([]string, 0, len(existing))
 		for id := range existing {
@@ -47,6 +49,9 @@ func TANPlan(cat Catalog, existing map[string]TANQueue, drop bool) TANPayload {
 			e := existing[id]
 			p.Queues = append(p.Queues, TANQueue{ID: id, Limit: e.Limit, Unlimited: e.Unlimited})
 		}
+	}
+	for _, q := range cat.Queues {
+		p.Queues = append(p.Queues, TANQueue{ID: q.ID, Limit: q.Limit, Models: q.Models})
 	}
 	return p
 }
