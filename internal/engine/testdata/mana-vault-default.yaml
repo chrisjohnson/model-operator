@@ -1,0 +1,52 @@
+# The Model that replaces apps/qwen4-35b's `radiance` server (migration parity: internal/engine/migration_test.go renders it and
+# compares with qwen4-radiance.yaml, the live ConfigMap's source). Everything the Deployment sets today is in `runtime`.
+apiVersion: models.johnsonlab.dev/v1alpha1
+kind: Model
+metadata: {name: mana-vault-default, namespace: models}
+spec:
+  hardware: mana-vault
+  name: default
+  state: Running
+  aliases: [medium-dense]
+  serving:
+    contextTokens: 524288
+    maxOutputTokens: 32768
+    maxConcurrentSlots: 2
+    modalities: {input: [text, image], output: [text]}
+    capabilities: {reasoning: true, toolCalls: true}
+  runtime:
+    engine: radiance
+    image: docker.io/stilldeadcode/radiance:2.6.0@sha256:b613c28243102b0f748582cd52a9bdac086789f50e0d5ff370016fd152a39c4e
+    servedModelName: qwen4-35b-a3b        # LiteLLM's row sends openai/qwen4-35b-a3b today; keep it so the row's litellm_params.model does not change
+    modelArtifact: weights
+    runtimeClassName: memlock
+    startupTimeoutSeconds: 900
+    resources:
+      requests: {cpu: "1", memory: 32Gi}
+      limits: {memory: 40Gi}
+    config:
+      memory:
+        gpu-headroom-mib: 768
+        host-headroom-mib: 2048
+      models:
+        qwen4-35b-a3b:                    # only what spec.serving does not decide
+          tp: 1
+          kv-cache-dtype: i8
+          state-cache-dtype: f32
+          num-speculative-tokens: 2
+          checkpoint-slots: 32
+          draft-window: adaptive
+          ngram-placement: ram
+          vision-tower-placement: vram
+          max-num-batched-tokens: 4096
+          prefix-cache-mib: 8192
+  storage: {class: local-path-retain, size: 60Gi}
+  artifacts:
+    - name: weights
+      source:
+        huggingFace:
+          repo: davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4
+          revision: f661a889666224e7e02f352e8ccfa09fbb337a5a
+          path: qwen4-35b-a3b-iq4r-v4.rad
+      sha256: 3e76979973a51a92bbe39a61369cee6d894073d73636d90eeea693e4591f70f5
+      sizeBytes: 42733756416

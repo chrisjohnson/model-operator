@@ -9,8 +9,12 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"sigs.k8s.io/yaml"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -21,6 +25,7 @@ import (
 	v1alpha1 "github.com/chrisjohnson/model-operator/api/v1alpha1"
 	"github.com/chrisjohnson/model-operator/internal/consumer"
 	"github.com/chrisjohnson/model-operator/internal/controller"
+	"github.com/chrisjohnson/model-operator/internal/engine"
 	"github.com/chrisjohnson/model-operator/internal/fakeengine"
 	"github.com/chrisjohnson/model-operator/internal/workload"
 )
@@ -43,8 +48,10 @@ func main() {
 		err = runLiteLLMSync(args)
 	case "render-opencode":
 		err = runRenderOpenCode(args)
+	case "render-workload":
+		err = runRenderWorkload(args)
 	default:
-		err = fmt.Errorf("unknown command %q (manager, fake-engine, tan-sync, litellm-sync, render-opencode)", cmd)
+		err = fmt.Errorf("unknown command %q (manager, fake-engine, tan-sync, litellm-sync, render-opencode, render-workload)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "model-operator:", err)
@@ -206,4 +213,78 @@ func runRenderOpenCode(args []string) error {
 		return err
 	}
 	return os.Rename(tmp, *output)
+}
+
+// runRenderWorkload prints what the controller would create for a Model (as YAML), without a cluster: a dry run for review, and
+// the way to compare a Model with the Deployment it replaces.
+func runRenderWorkload(args []string) error {
+	fs := flag.NewFlagSet("render-workload", flag.ContinueOnError)
+	file := fs.String("model", "", "Model manifest (YAML or JSON)")
+	node := fs.String("node", "", "the node the hardware is on (what a Hardware's spec.node would say)")
+	device := fs.String("device", "", "the device resource (what a Hardware's spec.device.resource would say), empty for CPU")
+	downloader := fs.String("downloader-image", "docker.io/curlimages/curl:8.23.0", "downloader image")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *file == "" || *node == "" {
+		return fmt.Errorf("--model and --node are required")
+	}
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		return err
+	}
+	var m v1alpha1.Model
+	if err := yaml.UnmarshalStrict(raw, &m); err != nil {
+		return err
+	}
+	eng, err := engine.For(m.Spec.Runtime.Engine)
+	if err != nil {
+		return err
+	}
+	out, err := eng.Render(&m)
+	if err != nil {
+		return err
+	}
+	pl := workload.Placement{NodeName: *node}
+	if *device != "" {
+		pl.DeviceResource, pl.DeviceCount = *device, 1
+	}
+	opts := workload.Options{DownloaderImage: *downloader}
+	key := workload.TargetsKey(&m)
+	objs := []any{}
+	if m.Spec.Storage.Class != "" {
+		objs = append(objs, workload.PVC(&m))
+	}
+	objs = append(objs, workload.FetchConfigMap(&m, key), workload.FetchJob(&m, key, pl, opts))
+	if len(out.Files) > 0 {
+		objs = append(objs, workload.EngineConfigMap(&m, out))
+	}
+	replicas := int32(1)
+	if m.Spec.State == v1alpha1.StateStopped {
+		replicas = 0
+	}
+	objs = append(objs, workload.Service(&m), workload.Deployment(&m, out, pl, key, replicas, opts))
+	for i, o := range objs {
+		switch x := o.(type) { // builders return bare objects; kinds make the output readable and appliable
+		case *corev1.PersistentVolumeClaim:
+			x.APIVersion, x.Kind = "v1", "PersistentVolumeClaim"
+		case *corev1.ConfigMap:
+			x.APIVersion, x.Kind = "v1", "ConfigMap"
+		case *corev1.Service:
+			x.APIVersion, x.Kind = "v1", "Service"
+		case *batchv1.Job:
+			x.APIVersion, x.Kind = "batch/v1", "Job"
+		case *appsv1.Deployment:
+			x.APIVersion, x.Kind = "apps/v1", "Deployment"
+		}
+		b, err := yaml.Marshal(o)
+		if err != nil {
+			return err
+		}
+		if i > 0 {
+			fmt.Println("---")
+		}
+		fmt.Print(string(b))
+	}
+	return nil
 }

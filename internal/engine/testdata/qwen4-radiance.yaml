@@ -1,0 +1,43 @@
+# radiance 2.6.0 config for Qwen4-35B-A3B IQ4R-V4 on the R9700 in mox-pearl. 2.x takes no CLI flags: this is the whole
+# launch surface. It is local-ai-machine's standing build qwen4-35b-a3b-iq4r-v4--radiance-hip-r9700-v5 (radiance.yaml in
+# strix-halo-r9700-llm-builds), unchanged except for the GPU selection comment: that file is the one measured at
+# 178-212 tok/s single stream and the one the 2026-12-12 rehearsal ran under this cluster's constraints. Its RAM trims
+# (host-headroom 256, prefix-cache 0, vision tower in VRAM) were forced by the Strix Halo's other 62 GiB tenant; with
+# 48 GiB and no other model on mox-pearl they are the first things to give back (README "Tuning later").
+server:
+  host: 0.0.0.0
+  port: 8080
+
+memory:
+  # The device plugin hands the pod only its one GPU (mox-pearl has no iGPU), so the R9700 is index 0 and no
+  # ROCR_VISIBLE_DEVICES is needed (local-ai-machine sets it to hide the Strix Halo iGPU).
+  gpu-headroom-mib: 768
+  host-headroom-mib: 2048   # was 256 on the box (squeezed by the APU's 62 GiB lock)
+
+models:
+  qwen4-35b-a3b:
+    model: /models/qwen4-35b-a3b-iq4r-v4.rad
+    tp: 1
+    max-model-len: 524288
+    # i8 KV at 512k is ~5 GiB per full-length session, so this is a VRAM decision as well as a scheduler one.
+    # 2 slots (2026-12-15, owner): matches take-a-number's r9700-egpu limit 2. Two ~380k-token sessions fit in VRAM KV
+    # together; the slots' DeltaNet state freed vs 4 goes back to KV.
+    max-num-seqs: 2
+    kv-cache-dtype: i8
+    # f32 DeltaNet state: ~60 MiB per slot, cheap enough to stay lossless.
+    state-cache-dtype: f32
+    # MTP depth 2, not 3 or auto: the weight author's same-card sweep, +14% c1 measured on the box.
+    num-speculative-tokens: 2
+    checkpoint-slots: 32
+    draft-window: adaptive
+    # THE BIG LEVER: the 19.07 GiB n-gram (PLE) table pinned in host RAM (mlock, hence RuntimeClass memlock). `auto`
+    # silently streams it from disk when the lockable-room check is short, at half the decode speed; explicit `ram`
+    # refuses to start instead, so a misconfigured node fails loudly.
+    ngram-placement: ram
+    # vram: measured 2026-12-15 on mox-pearl, `ram` cost ~6% single-stream decode (164 vs 175 tok/s) for +72k tokens of KV.
+    vision-tower-placement: vram
+    max-num-batched-tokens: 4096
+    # Host-RAM KV tier: a finished conversation's KV is copied to RAM (8 GiB, ~712k tokens) and restored instead of
+    # re-prefilled when VRAM evicted it (an 80k-token resume: 0.13 s TTFT instead of 8.6 s). Needs Resizable BAR: at small
+    # BAR it cut decode from ~175 to ~60 tok/s; with ReBAR on (BIOS 6102, 2026-12-15) decode is unchanged (200-204 tok/s).
+    prefix-cache-mib: 8192
