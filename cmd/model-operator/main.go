@@ -2,9 +2,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -16,6 +19,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	v1alpha1 "github.com/chrisjohnson/model-operator/api/v1alpha1"
+	"github.com/chrisjohnson/model-operator/internal/consumer"
 	"github.com/chrisjohnson/model-operator/internal/controller"
 	"github.com/chrisjohnson/model-operator/internal/fakeengine"
 	"github.com/chrisjohnson/model-operator/internal/workload"
@@ -33,8 +37,14 @@ func main() {
 		err = runManager(args)
 	case "fake-engine":
 		err = fakeengine.Run(args)
+	case "tan-sync":
+		err = runTANSync(args)
+	case "litellm-sync":
+		err = runLiteLLMSync(args)
+	case "render-opencode":
+		err = runRenderOpenCode(args)
 	default:
-		err = fmt.Errorf("unknown command %q (manager, fake-engine)", cmd)
+		err = fmt.Errorf("unknown command %q (manager, fake-engine, tan-sync, litellm-sync, render-opencode)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "model-operator:", err)
@@ -85,4 +95,96 @@ func runManager(args []string) error {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+func runTANSync(args []string) error {
+	fs := flag.NewFlagSet("tan-sync", flag.ContinueOnError)
+	namespace := fs.String("namespace", "models", "namespace of the Hardware and Model objects")
+	url := fs.String("tan-url", "http://take-a-number.take-a-number.svc:4100", "take-a-number daemon (dashboard/API port)")
+	resync := fs.Duration("resync", 30*time.Second, "re-apply this often (repairs a take-a-number restart)")
+	drop := fs.Bool("drop-unmanaged", false, "remove queues that no Model maps to (default: keep them as they are)")
+	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctrl.SetLogger(zap.New())
+	tan := &consumer.TAN{BaseURL: *url}
+	return consumer.Watch(ctrl.SetupSignalHandler(), "tan-sync", *namespace, *resync, *metrics, func(ctx context.Context, cat consumer.Catalog) error {
+		_, err := consumer.SyncTAN(ctx, tan, cat, *drop)
+		return err
+	})
+}
+
+func runLiteLLMSync(args []string) error {
+	fs := flag.NewFlagSet("litellm-sync", flag.ContinueOnError)
+	namespace := fs.String("namespace", "models", "namespace of the Hardware and Model objects")
+	url := fs.String("litellm-url", "http://litellm.litellm.svc:4000", "LiteLLM proxy (management API)")
+	keyEnv := fs.String("key-env", "LITELLM_MASTER_KEY", "environment variable holding the admin key")
+	adopt := fs.String("adopt", "", "comma-separated names of existing rows this watcher may take over (a migrated role name)")
+	resync := fs.Duration("resync", 30*time.Second, "re-apply this often")
+	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	key := os.Getenv(*keyEnv)
+	if key == "" {
+		return fmt.Errorf("environment variable %s is empty", *keyEnv)
+	}
+	var names []string
+	for _, n := range strings.Split(*adopt, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			names = append(names, n)
+		}
+	}
+	ctrl.SetLogger(zap.New())
+	l := &consumer.LiteLLM{BaseURL: *url, Key: key}
+	return consumer.Watch(ctrl.SetupSignalHandler(), "litellm-sync", *namespace, *resync, *metrics, func(ctx context.Context, cat consumer.Catalog) error {
+		a, err := consumer.SyncLiteLLM(ctx, l, cat, names)
+		if len(a.Create)+len(a.Update)+len(a.Delete) > 0 || len(a.Conflicts) > 0 {
+			ctrl.Log.Info("litellm", "created", len(a.Create), "updated", len(a.Update), "deleted", len(a.Delete), "conflicts", a.Conflicts)
+		}
+		return err
+	})
+}
+
+// runRenderOpenCode reads `kubectl get hardware,models -n models -o json` on stdin (or --input) and writes the extra
+// OpenCode config file (--output, or stdout). It needs no cluster access of its own.
+func runRenderOpenCode(args []string) error {
+	fs := flag.NewFlagSet("render-opencode", flag.ContinueOnError)
+	input := fs.String("input", "-", "kubectl JSON (- for stdin)")
+	output := fs.String("output", "-", "file to write (- for stdout); written atomically")
+	baseURL := fs.String("base-url", "https://models.k.johnsonlab.dev/v1", "the queue-gated OpenAI-compatible endpoint")
+	keyEnv := fs.String("api-key-env", "LOCAL_AI_MACHINE_API_KEY", "environment variable that holds the key")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	in := os.Stdin
+	if *input != "-" {
+		f, err := os.Open(*input)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+	cat, err := consumer.FromList(in)
+	if err != nil {
+		return err
+	}
+	if len(cat.Models) == 0 {
+		return fmt.Errorf("no models in the input: refusing to write an empty config")
+	}
+	raw, err := consumer.OpenCode(cat, consumer.OpenCodeOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv})
+	if err != nil {
+		return err
+	}
+	if *output == "-" {
+		_, err = os.Stdout.Write(append(raw, '\n'))
+		return err
+	}
+	tmp := *output + ".tmp"
+	if err := os.WriteFile(tmp, append(raw, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, *output)
 }
