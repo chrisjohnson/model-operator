@@ -16,6 +16,8 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       # go vet + go test run inside the Dockerfile's `test` stage, the same one hack/dev.sh test runs
       - run: docker buildx build --target test --progress=plain .
+      # the controllers and the CRDs (CEL rules, defaults) against a real kube-apiserver 1.37
+      - run: docker buildx build --target envtest --progress=plain .
       # generated files (deepcopy, CRDs, RBAC) must be committed and current
       - name: generated files are current
         run: |

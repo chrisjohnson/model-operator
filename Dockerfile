@@ -32,6 +32,14 @@ FROM base AS test
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build go vet ./... && go test ./... 2>&1 | tee /test.log
 
+# --- envtest: the controllers and the CRDs (CEL rules included) against a real kube-apiserver and etcd, same minor as the cluster
+FROM base AS envtest
+RUN --mount=type=cache,target=/go/pkg/mod go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 \
+ && setup-envtest use 1.37.0 --bin-dir /envtest -p path > /envtest.path
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    KUBEBUILDER_ASSETS=$(cat /envtest.path) go test -tags envtest -count=1 -v ./internal/controller/ 2>&1 | tee /envtest.log | grep -E '^(---|===|ok|FAIL|PASS|panic)|_test.go' | grep -v '=== RUN' | tail -60
+
 # --- release image
 FROM base AS build
 COPY . .
