@@ -51,42 +51,64 @@ func TANPlan(cat Catalog, existing map[string]TANQueue, drop bool) TANPayload {
 	return p
 }
 
+type tanStatusQueue struct {
+	ID        string `json:"id"`
+	Limit     *int32 `json:"limit"`
+	Unlimited bool   `json:"unlimited"`
+}
+
 // TAN talks to a take-a-number daemon's HTTP API.
 type TAN struct {
 	BaseURL string
 	HTTP    *http.Client
 }
 
+// drainAndClose reads what is left of a response before closing. Closing a TCP connection with unread data makes the
+// kernel send a reset (RST) instead of a normal close, and take-a-number's daemon dies on a reset (its HTTP sockets have no
+// 'error' handler: an unhandled ECONNRESET). set-limits answers with a 30 KB snapshot that this client never needs.
+func drainAndClose(b io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(b, 8<<20))
+	_ = b.Close()
+}
+
+// client never keeps a connection open between passes. take-a-number's TCP listener has no 'error' handler on its HTTP
+// sockets, so a connection reset (a syncer pod killed while a keep-alive connection is idle or in flight) is an unhandled
+// ECONNRESET that crashes the daemon, and with it every queued lease. Found in the sandbox on 2026-12-17; a one-line fix
+// belongs in take-a-number itself, but this client must not depend on it.
 func (t *TAN) client() *http.Client {
 	if t.HTTP != nil {
 		return t.HTTP
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 }
 
 // Existing returns every queue the daemon has, with its limit (limits-only entries keep each queue's model mapping).
 func (t *TAN) Existing(ctx context.Context) (map[string]TANQueue, error) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(t.BaseURL, "/")+"/api/status", nil)
+	req.Close = true
 	resp, err := t.client().Do(req)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("take-a-number status: %s", resp.Status)
 	}
+	// take-a-number 0.9.2 answers {"queues":[{id,limit,unlimited,...}]}; the same list is called "providers" in its
+	// internal snapshot and in older builds. Read either, so a rename can never make this look like "no queues".
 	var body struct {
-		Providers []struct {
-			ID        string `json:"id"`
-			Limit     *int32 `json:"limit"`
-			Unlimited bool   `json:"unlimited"`
-		} `json:"providers"`
+		Queues    []tanStatusQueue `json:"queues"`
+		Providers []tanStatusQueue `json:"providers"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		return nil, err
 	}
+	list := body.Queues
+	if len(list) == 0 {
+		list = body.Providers
+	}
 	out := map[string]TANQueue{}
-	for _, p := range body.Providers {
+	for _, p := range list {
 		q := TANQueue{ID: p.ID, Unlimited: p.Unlimited}
 		if p.Limit != nil {
 			q.Limit = *p.Limit
@@ -101,11 +123,12 @@ func (t *TAN) Apply(ctx context.Context, p TANPayload) error {
 	raw, _ := json.Marshal(p)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(t.BaseURL, "/")+"/api/set-limits", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
+	req.Close = true
 	resp, err := t.client().Do(req)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("take-a-number set-limits: %s: %s", resp.Status, strings.TrimSpace(string(b)))

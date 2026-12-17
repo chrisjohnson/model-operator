@@ -9,8 +9,13 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"sigs.k8s.io/yaml"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -21,6 +26,7 @@ import (
 	v1alpha1 "github.com/chrisjohnson/model-operator/api/v1alpha1"
 	"github.com/chrisjohnson/model-operator/internal/consumer"
 	"github.com/chrisjohnson/model-operator/internal/controller"
+	"github.com/chrisjohnson/model-operator/internal/engine"
 	"github.com/chrisjohnson/model-operator/internal/fakeengine"
 	"github.com/chrisjohnson/model-operator/internal/workload"
 )
@@ -43,8 +49,10 @@ func main() {
 		err = runLiteLLMSync(args)
 	case "render-opencode":
 		err = runRenderOpenCode(args)
+	case "render-workload":
+		err = runRenderWorkload(args)
 	default:
-		err = fmt.Errorf("unknown command %q (manager, fake-engine, tan-sync, litellm-sync, render-opencode)", cmd)
+		err = fmt.Errorf("unknown command %q (manager, fake-engine, tan-sync, litellm-sync, render-opencode, render-workload)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "model-operator:", err)
@@ -82,7 +90,11 @@ func runManager(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := (&controller.ModelReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Options: workload.Options{DownloaderImage: *downloader}}).SetupWithManager(mgr); err != nil {
+	pods, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return err
+	}
+	if err := (&controller.ModelReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Pods: pods, Options: workload.Options{DownloaderImage: *downloader}}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&controller.HardwareReconciler{Client: mgr.GetClient(), Namespace: *namespace}).SetupWithManager(mgr); err != nil {
@@ -104,15 +116,20 @@ func runTANSync(args []string) error {
 	resync := fs.Duration("resync", 30*time.Second, "re-apply this often (repairs a take-a-number restart)")
 	drop := fs.Bool("drop-unmanaged", false, "remove queues that no Model maps to (default: keep them as they are)")
 	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
+	file := fs.String("catalog-file", "", "read `kubectl get hardware,models -o json` from this file instead of the API (sandbox, dry run)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	ctrl.SetLogger(zap.New())
 	tan := &consumer.TAN{BaseURL: *url}
-	return consumer.Watch(ctrl.SetupSignalHandler(), "tan-sync", *namespace, *resync, *metrics, func(ctx context.Context, cat consumer.Catalog) error {
+	apply := func(ctx context.Context, cat consumer.Catalog) error {
 		_, err := consumer.SyncTAN(ctx, tan, cat, *drop)
 		return err
-	})
+	}
+	if *file != "" {
+		return consumer.WatchFile(ctrl.SetupSignalHandler(), *file, *resync, apply)
+	}
+	return consumer.Watch(ctrl.SetupSignalHandler(), "tan-sync", *namespace, *resync, *metrics, apply)
 }
 
 func runLiteLLMSync(args []string) error {
@@ -123,6 +140,7 @@ func runLiteLLMSync(args []string) error {
 	adopt := fs.String("adopt", "", "comma-separated names of existing rows this watcher may take over (a migrated role name)")
 	resync := fs.Duration("resync", 30*time.Second, "re-apply this often")
 	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
+	file := fs.String("catalog-file", "", "read `kubectl get hardware,models -o json` from this file instead of the API (sandbox, dry run)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -138,13 +156,17 @@ func runLiteLLMSync(args []string) error {
 	}
 	ctrl.SetLogger(zap.New())
 	l := &consumer.LiteLLM{BaseURL: *url, Key: key}
-	return consumer.Watch(ctrl.SetupSignalHandler(), "litellm-sync", *namespace, *resync, *metrics, func(ctx context.Context, cat consumer.Catalog) error {
+	apply := func(ctx context.Context, cat consumer.Catalog) error {
 		a, err := consumer.SyncLiteLLM(ctx, l, cat, names)
 		if len(a.Create)+len(a.Update)+len(a.Delete) > 0 || len(a.Conflicts) > 0 {
 			ctrl.Log.Info("litellm", "created", len(a.Create), "updated", len(a.Update), "deleted", len(a.Delete), "conflicts", a.Conflicts)
 		}
 		return err
-	})
+	}
+	if *file != "" {
+		return consumer.WatchFile(ctrl.SetupSignalHandler(), *file, *resync, apply)
+	}
+	return consumer.Watch(ctrl.SetupSignalHandler(), "litellm-sync", *namespace, *resync, *metrics, apply)
 }
 
 // runRenderOpenCode reads `kubectl get hardware,models -n models -o json` on stdin (or --input) and writes the extra
@@ -155,6 +177,9 @@ func runRenderOpenCode(args []string) error {
 	output := fs.String("output", "-", "file to write (- for stdout); written atomically")
 	baseURL := fs.String("base-url", "https://models.k.johnsonlab.dev/v1", "the queue-gated OpenAI-compatible endpoint")
 	keyEnv := fs.String("api-key-env", "LOCAL_AI_MACHINE_API_KEY", "environment variable that holds the key")
+	plugin := fs.String("tan-plugin", "", "take-a-number plugin spec (e.g. github:chrisjohnson/take-a-number#v0.9.0): also write its `queues` option")
+	instance := fs.String("tan-instance", "opencode", "the plugin's instance name")
+	baseConfig := fs.String("base-config", "", "the global opencode.json: its plugin queues the catalog does not manage are carried over")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -174,7 +199,13 @@ func runRenderOpenCode(args []string) error {
 	if len(cat.Models) == 0 {
 		return fmt.Errorf("no models in the input: refusing to write an empty config")
 	}
-	raw, err := consumer.OpenCode(cat, consumer.OpenCodeOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv})
+	var base []byte
+	if *baseConfig != "" {
+		if base, err = os.ReadFile(*baseConfig); err != nil {
+			return err
+		}
+	}
+	raw, err := consumer.OpenCode(cat, consumer.OpenCodeOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv, Plugin: *plugin, PluginInstance: *instance, BaseConfig: base})
 	if err != nil {
 		return err
 	}
@@ -187,4 +218,78 @@ func runRenderOpenCode(args []string) error {
 		return err
 	}
 	return os.Rename(tmp, *output)
+}
+
+// runRenderWorkload prints what the controller would create for a Model (as YAML), without a cluster: a dry run for review, and
+// the way to compare a Model with the Deployment it replaces.
+func runRenderWorkload(args []string) error {
+	fs := flag.NewFlagSet("render-workload", flag.ContinueOnError)
+	file := fs.String("model", "", "Model manifest (YAML or JSON)")
+	node := fs.String("node", "", "the node the hardware is on (what a Hardware's spec.node would say)")
+	device := fs.String("device", "", "the device resource (what a Hardware's spec.device.resource would say), empty for CPU")
+	downloader := fs.String("downloader-image", "docker.io/curlimages/curl:8.23.0", "downloader image")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *file == "" || *node == "" {
+		return fmt.Errorf("--model and --node are required")
+	}
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		return err
+	}
+	var m v1alpha1.Model
+	if err := yaml.UnmarshalStrict(raw, &m); err != nil {
+		return err
+	}
+	eng, err := engine.For(m.Spec.Runtime.Engine)
+	if err != nil {
+		return err
+	}
+	out, err := eng.Render(&m)
+	if err != nil {
+		return err
+	}
+	pl := workload.Placement{NodeName: *node}
+	if *device != "" {
+		pl.DeviceResource, pl.DeviceCount = *device, 1
+	}
+	opts := workload.Options{DownloaderImage: *downloader}
+	key := workload.TargetsKey(&m)
+	objs := []any{}
+	if m.Spec.Storage.Class != "" {
+		objs = append(objs, workload.PVC(&m))
+	}
+	objs = append(objs, workload.FetchConfigMap(&m, key), workload.FetchJob(&m, key, pl, opts))
+	if len(out.Files) > 0 {
+		objs = append(objs, workload.EngineConfigMap(&m, out))
+	}
+	replicas := int32(1)
+	if m.Spec.State == v1alpha1.StateStopped {
+		replicas = 0
+	}
+	objs = append(objs, workload.Service(&m), workload.Deployment(&m, out, pl, key, replicas, opts))
+	for i, o := range objs {
+		switch x := o.(type) { // builders return bare objects; kinds make the output readable and appliable
+		case *corev1.PersistentVolumeClaim:
+			x.APIVersion, x.Kind = "v1", "PersistentVolumeClaim"
+		case *corev1.ConfigMap:
+			x.APIVersion, x.Kind = "v1", "ConfigMap"
+		case *corev1.Service:
+			x.APIVersion, x.Kind = "v1", "Service"
+		case *batchv1.Job:
+			x.APIVersion, x.Kind = "batch/v1", "Job"
+		case *appsv1.Deployment:
+			x.APIVersion, x.Kind = "apps/v1", "Deployment"
+		}
+		b, err := yaml.Marshal(o)
+		if err != nil {
+			return err
+		}
+		if i > 0 {
+			fmt.Println("---")
+		}
+		fmt.Print(string(b))
+	}
+	return nil
 }

@@ -26,6 +26,14 @@ Also implemented and unit-tested: the three pull consumers (below). Not yet: dow
   `OPENCODE_CONFIG` (merges over the global config; checked on OpenCode 1.18.34, where a provider per hardware and a model id
   of `<hardware>/<name>` load with their limits and capabilities).
 
+## Rehearsed in a sandbox (2026-12-17, `dev-modeltest`, deleted afterwards)
+A throwaway LiteLLM 1.113.5 + Postgres, take-a-number 0.9.2 (daemon and proxy) and the fake engine, with the two watchers reading a
+catalog from a file. Verified for real: `POST /model/new`, `PATCH /model/{id}/update`, `POST /model/delete`; a `/` in a model name through
+LiteLLM and through the take-a-number proxy; adopt (a legacy row keeps its id and is repointed), conflict (an unowned row is untouched),
+alias removal, restart tolerance (rows stay while not ready), and Stopped (managed rows go); `tan-sync` keeps queues it does not manage across a
+take-a-number restart. Two bugs it found, both fixed here: `/api/status` lists `queues` (not `providers`), and a client that closes a connection
+with unread data crashes the take-a-number daemon (take-a-number PR 9 fixes the daemon; this client drains and sends `Connection: close`).
+
 ## How a Model is reconciled
 1. Resolve `spec.hardware` to a `Hardware` (node + device) or, failing that, a Node name (CPU-only model).
 2. Make sure the volume exists (`storage.existingClaim`, or a claim the controller creates and never deletes).

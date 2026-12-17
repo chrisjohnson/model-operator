@@ -1,0 +1,26 @@
+# A GPU-less rehearsal of the whole path: a verified download of a 450 KB public file, a hardened pod, a Service, status.
+# Hardware is a node name (a CPU-only model), the engine is the operator's own `fake-engine`. Apply it in a throwaway change
+# (a temporary manifest in git, removed again), look at `kubectl -n models get models`, then delete it.
+apiVersion: models.johnsonlab.dev/v1alpha1
+kind: Model
+metadata: {name: sol-ring-rehearsal, namespace: models}
+spec:
+  hardware: sol-ring
+  name: rehearsal
+  serving: {contextTokens: 2048, maxOutputTokens: 256, maxConcurrentSlots: 1}
+  runtime:
+    engine: fake
+    image: ghcr.io/chrisjohnson/model-operator@sha256:REPLACE   # the operator's own image: the fake engine is a subcommand of it
+    resources:
+      requests: {cpu: 10m, memory: 16Mi}
+      limits: {memory: 64Mi}
+  storage: {class: local-path-delete, size: 1Gi}
+  artifacts:
+    - name: weights
+      source:
+        huggingFace:
+          repo: hf-internal-testing/tiny-random-gpt2
+          revision: 71034c5d8bde858ff824298bdedc65515b97d2b9
+          path: model.safetensors
+      sha256: 8111d5afb0715dbf5a31396d31432cb56370ba23f6650a035ea0fc8a20b4e500
+      sizeBytes: 453864

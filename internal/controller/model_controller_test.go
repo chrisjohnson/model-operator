@@ -363,3 +363,102 @@ func TestHardwareStatus(t *testing.T) {
 		t.Errorf("queueLimit = %d", got.Status.QueueLimit)
 	}
 }
+
+func TestHardwareDeviceConditions(t *testing.T) {
+	m1 := newModel()
+	m2 := newModel()
+	m2.Name, m2.Spec.Name = "mana-vault-classifier", "classifier"
+	s := scheme(t)
+	hw := newHardware()
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "mox-pearl"}, Status: corev1.NodeStatus{
+		Allocatable: corev1.ResourceList{"amd.com/gpu": resource.MustParse("1")},
+		Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(m1, m2, hw, node).WithStatusSubresource(&v1alpha1.Hardware{}).
+		WithIndex(&v1alpha1.Model{}, HardwareIndex, func(o client.Object) []string { return []string{o.(*v1alpha1.Model).Spec.Hardware} }).Build()
+	hr := &HardwareReconciler{Client: c, Namespace: ns}
+	run := func() *v1alpha1.Hardware {
+		if _, err := hr.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "mana-vault"}}); err != nil {
+			t.Fatal(err)
+		}
+		return get(t, c, &v1alpha1.Hardware{}, "mana-vault")
+	}
+	cond := func(h *v1alpha1.Hardware, typ string) *metav1.Condition {
+		for i := range h.Status.Conditions {
+			if h.Status.Conditions[i].Type == typ {
+				return &h.Status.Conditions[i]
+			}
+		}
+		return nil
+	}
+	h := run()
+	if c := cond(h, "DeviceAvailable"); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("DeviceAvailable = %+v", c)
+	}
+	if c := cond(h, "Oversubscribed"); c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "mana-vault/classifier") {
+		t.Errorf("two running models on one GPU must be reported: %+v", c)
+	}
+	// stop one: it fits
+	cur := get(t, c, &v1alpha1.Model{}, m2.Name)
+	cur.Spec.State = v1alpha1.StateStopped
+	if err := c.Update(context.Background(), cur); err != nil {
+		t.Fatal(err)
+	}
+	if c := cond(run(), "Oversubscribed"); c.Status != metav1.ConditionFalse {
+		t.Errorf("after stopping one: %+v", c)
+	}
+	// the device plugin is gone: the node offers none
+	n := get2(t, c, &corev1.Node{}, "mox-pearl")
+	n.Status.Allocatable = corev1.ResourceList{"amd.com/gpu": resource.MustParse("0")}
+	if err := c.Status().Update(context.Background(), n); err != nil {
+		t.Fatal(err)
+	}
+	if c := cond(run(), "DeviceAvailable"); c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "device plugin") {
+		t.Errorf("DeviceAvailable = %+v", c)
+	}
+}
+
+func get2[T client.Object](t *testing.T, c client.Client, obj T, name string) T {
+	t.Helper()
+	if err := c.Get(context.Background(), types.NamespacedName{Name: name}, obj); err != nil {
+		t.Fatal(err)
+	}
+	return obj
+}
+
+func TestStartingModelReportsUnschedulable(t *testing.T) {
+	m := newModel()
+	r, c := harness(t, m, newHardware(), claim())
+	step(t, r, m.Name)
+	completeJob(t, c, workload.FetchName(m, workload.TargetsKey(m)))
+	step(t, r, m.Name)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns, Labels: map[string]string{v1alpha1.ModelLabel: m.Name}},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: "0/2 nodes are available: Insufficient amd.com/gpu."}}}}
+	if err := c.Create(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+	step(t, r, m.Name)
+	got := get(t, c, &v1alpha1.Model{}, m.Name)
+	var found bool
+	for _, cd := range got.Status.Conditions {
+		if cd.Type == v1alpha1.ConditionWorkloadReady && cd.Reason == "Unschedulable" && strings.Contains(cd.Message, "amd.com/gpu") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("conditions = %+v", got.Status.Conditions)
+	}
+}
+
+func TestModelWithoutArtifactsStillGetsItsFetchConfigMap(t *testing.T) {
+	m := newModel()
+	m.Spec.Artifacts = nil
+	r, c := harness(t, m, newHardware(), claim())
+	step(t, r, m.Name)
+	d := get(t, c, &appsv1.Deployment{}, m.Name) // nothing to download: the server starts at once
+	// the init container mounts the fetch ConfigMap: without it the pod would sit in ContainerCreating
+	cm := d.Spec.Template.Spec.Volumes[0].ConfigMap.Name
+	get(t, c, &corev1.ConfigMap{}, cm)
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: cm}, &batchv1.Job{}); !apierrors.IsNotFound(err) {
+		t.Error("no artifacts, no download job")
+	}
+}

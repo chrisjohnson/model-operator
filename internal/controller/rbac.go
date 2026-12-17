@@ -16,3 +16,7 @@ package controller
 //
 // Nodes: readiness of a Hardware's node, and resolving a Node name as hardware for CPU-only models.
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+//
+// Download progress: the tail of a fetch Job's pod log.
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch,namespace=models
+// +kubebuilder:rbac:groups="",resources=pods/log,verbs=get,namespace=models

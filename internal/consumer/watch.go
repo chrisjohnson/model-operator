@@ -2,6 +2,8 @@ package consumer
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -68,4 +70,38 @@ func Watch(ctx context.Context, name, namespace string, resync time.Duration, me
 		return err
 	}
 	return mgr.Start(ctx)
+}
+
+// WatchFile is Watch for a catalog kept in a file (kubectl get hardware,models -o json), re-read every resync. It needs no
+// API access, so a watcher can be rehearsed in a sandbox that has none, and it doubles as a dry-run source.
+func WatchFile(ctx context.Context, path string, resync time.Duration, apply func(context.Context, Catalog) error) error {
+	pass := func() {
+		f, err := os.Open(path)
+		if err == nil {
+			var cat Catalog
+			cat, err = FromList(f)
+			f.Close()
+			if err == nil {
+				catalogSize.Set(float64(len(cat.Models)))
+				err = apply(ctx, cat)
+			}
+		}
+		if err != nil {
+			passErrors.Inc()
+			fmt.Fprintln(os.Stderr, "model-operator:", err)
+			return
+		}
+		lastSuccess.SetToCurrentTime()
+	}
+	pass()
+	t := time.NewTicker(resync)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+			pass()
+		}
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -39,6 +41,8 @@ type ModelReconciler struct {
 	client.Client
 	Scheme  *runtime.Scheme
 	Options workload.Options
+	// Pods reads a fetch Job's log for download progress. Optional: nil (as in unit tests) means no progress.
+	Pods kubernetes.Interface
 }
 
 // HardwareIndex is the field index of Models by spec.hardware.
@@ -128,6 +132,9 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	artifactsReady := fetchState == v1alpha1.ArtifactReady
 	st.Artifacts = mergeArtifacts(&m, st.Artifacts, fetchState, fetchMsg)
+	if fetchState == v1alpha1.ArtifactDownloading {
+		r.addProgress(ctx, &m, workload.FetchName(&m, key), st.Artifacts)
+	}
 	switch fetchState {
 	case v1alpha1.ArtifactReady:
 		setCond(st, v1alpha1.ConditionArtifactsReady, metav1.ConditionTrue, "Verified", "all targets downloaded and verified", m.Generation)
@@ -210,7 +217,11 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		setCond(st, v1alpha1.ConditionWorkloadReady, metav1.ConditionFalse, "WaitingForArtifacts", "downloads are not finished", m.Generation)
 	default:
 		st.Phase = v1alpha1.PhaseStarting
-		setCond(st, v1alpha1.ConditionWorkloadReady, metav1.ConditionFalse, "Starting", "engine is starting", m.Generation)
+		reason, msg := "Starting", "engine is starting"
+		if why := r.unschedulable(ctx, &m); why != "" {
+			reason, msg = "Unschedulable", why // typically the device is held by another pod, or its node lacks it
+		}
+		setCond(st, v1alpha1.ConditionWorkloadReady, metav1.ConditionFalse, reason, msg, m.Generation)
 	}
 
 	// 6. housekeeping once the server runs on this target set: prune old files, drop stale objects
@@ -229,10 +240,65 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.updateStatus(ctx, &m, st); err != nil {
 		return ctrl.Result{}, err
 	}
+	if fetchState == v1alpha1.ArtifactDownloading && r.Pods != nil {
+		return ctrl.Result{RequeueAfter: time.Minute}, nil // the script prints progress once a minute
+	}
 	if rolledOut || (!running && replicas > 0) {
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil // pod and Job events wake us; this covers missed ones
 	}
 	return ctrl.Result{}, nil
+}
+
+// unschedulable returns the scheduler's message when one of the model's engine pods cannot be placed.
+func (r *ModelReconciler) unschedulable(ctx context.Context, m *v1alpha1.Model) string {
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(m.Namespace), client.MatchingLabels{v1alpha1.ModelLabel: m.Name}); err != nil {
+		return ""
+	}
+	for _, p := range pods.Items {
+		if p.Labels[v1alpha1.RoleLabel] == "downloader" {
+			continue
+		}
+		for _, c := range p.Status.Conditions {
+			if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
+				return c.Message
+			}
+		}
+	}
+	return ""
+}
+
+// addProgress fills BytesDownloaded/BytesTotal of the artifact being downloaded from the tail of the fetch Job's log. Best effort: a
+// log that cannot be read leaves the state as it was.
+func (r *ModelReconciler) addProgress(ctx context.Context, m *v1alpha1.Model, job string, arts []v1alpha1.ArtifactStatus) {
+	if r.Pods == nil {
+		return
+	}
+	pods, err := r.Pods.CoreV1().Pods(m.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + job})
+	if err != nil || len(pods.Items) == 0 {
+		return
+	}
+	tail := int64(40)
+	stream, err := r.Pods.CoreV1().Pods(m.Namespace).GetLogs(pods.Items[len(pods.Items)-1].Name, &corev1.PodLogOptions{TailLines: &tail}).Stream(ctx)
+	if err != nil {
+		return
+	}
+	defer stream.Close()
+	buf, _ := io.ReadAll(io.LimitReader(stream, 16<<10))
+	p, ok := workload.ParseProgress(string(buf))
+	if !ok {
+		return
+	}
+	for i, a := range m.Spec.Artifacts {
+		if a.Source.HuggingFace != nil && a.Source.HuggingFace.Path == p.Path {
+			for j := range arts {
+				if arts[j].Key == workload.ArtifactKey(m.Spec.Artifacts[i]) {
+					arts[j].BytesDownloaded, arts[j].BytesTotal = p.BytesDownloaded, p.BytesTotal
+					arts[j].Message = fmt.Sprintf("downloading: %d of %d MiB", p.BytesDownloaded>>20, p.BytesTotal>>20)
+				}
+			}
+		}
+	}
 }
 
 // placement resolves spec.hardware: a Hardware object, or else a Node's name (a CPU-only model).
@@ -264,11 +330,12 @@ func (r *ModelReconciler) placement(ctx context.Context, m *v1alpha1.Model) (wor
 
 // ensureFetch makes the fetch ConfigMap and Job for the current target set exist and reports how far they are.
 func (r *ModelReconciler) ensureFetch(ctx context.Context, m *v1alpha1.Model, key string, pl workload.Placement) (v1alpha1.ArtifactState, string, error) {
-	if len(m.Spec.Artifacts) == 0 {
-		return v1alpha1.ArtifactReady, "no artifacts", nil
-	}
+	// The ConfigMap is needed even with nothing to download: the server's init container mounts it.
 	if err := r.createIfMissing(ctx, m, workload.FetchConfigMap(m, key), true); err != nil {
 		return "", "", err
+	}
+	if len(m.Spec.Artifacts) == 0 {
+		return v1alpha1.ArtifactReady, "no artifacts", nil
 	}
 	job := workload.FetchJob(m, key, pl, r.Options)
 	if err := r.createIfMissing(ctx, m, job, true); err != nil {

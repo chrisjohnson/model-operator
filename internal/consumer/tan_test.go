@@ -35,7 +35,8 @@ func TestSyncTAN(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/status":
-			io.WriteString(w, `{"providers":[{"id":"strix-apu","limit":3,"unlimited":false},{"id":"cloud","limit":null,"unlimited":true}]}`)
+			// the shape take-a-number 0.9.2 really returns (seen in the sandbox): "queues", not "providers"
+			io.WriteString(w, `{"uptimeMs":1,"version":"0.9.2","totals":{"active":0,"waiting":0},"queues":[{"id":"strix-apu","limit":3,"unlimited":false,"used":0},{"id":"cloud","limit":null,"unlimited":true,"used":0}]}`)
 		case "/api/set-limits":
 			_ = json.NewDecoder(r.Body).Decode(&posted)
 			io.WriteString(w, `{}`)

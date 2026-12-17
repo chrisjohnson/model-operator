@@ -234,6 +234,12 @@ type ArtifactStatus struct {
 	// +optional
 	Message string `json:"message,omitempty"`
 
+	// BytesDownloaded and BytesTotal are the download's progress while it runs (read from the fetch Job's log, about once a minute).
+	// +optional
+	BytesDownloaded int64 `json:"bytesDownloaded,omitempty"`
+	// +optional
+	BytesTotal int64 `json:"bytesTotal,omitempty"`
+
 	// +optional
 	LastTransitionTime *metav1.Time `json:"lastTransitionTime,omitempty"`
 }
