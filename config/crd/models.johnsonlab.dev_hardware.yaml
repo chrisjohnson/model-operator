@@ -17,6 +17,9 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .spec.device.model
+      name: Device
+      type: string
     - jsonPath: .spec.node
       name: Node
       type: string
@@ -57,6 +60,12 @@ spec:
                 description: Device is the extended resource that hands the accelerator
                   to a pod (for example amd.com/gpu).
                 properties:
+                  arch:
+                    description: |-
+                      Arch is the GPU architecture the engines target, for example gfx1201 (R9700) or gfx1151 (Strix Halo's 8060S).
+                      Informational.
+                    maxLength: 32
+                    type: string
                   count:
                     default: 1
                     description: Count is how many devices a model on this hardware
@@ -64,6 +73,12 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  model:
+                    description: |-
+                      Model is the short name of the accelerator, as people say it: "R9700", "8060S". Shown next to the hardware name
+                      (take-a-number's queue title, `kubectl get hw`). Not a marketing string: no vendor, no board maker.
+                    maxLength: 32
+                    type: string
                   resource:
                     description: Resource is the resource name, for example amd.com/gpu.
                     minLength: 1
