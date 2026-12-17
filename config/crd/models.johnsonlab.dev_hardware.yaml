@@ -20,6 +20,9 @@ spec:
     - jsonPath: .spec.device.model
       name: Device
       type: string
+    - jsonPath: .spec.device.vramGiB
+      name: VRAM
+      type: integer
     - jsonPath: .spec.node
       name: Node
       type: string
@@ -83,15 +86,16 @@ spec:
                     description: Resource is the resource name, for example amd.com/gpu.
                     minLength: 1
                     type: string
+                  vramGiB:
+                    description: |-
+                      VRAMGiB is the memory on the accelerator itself (VRAM; for an APU, the share of system memory the GPU can address).
+                      Informational. It is NOT the host RAM an engine also needs (pinned tables, caches): that is spec.resources on the Model.
+                    format: int32
+                    minimum: 0
+                    type: integer
                 required:
                 - resource
                 type: object
-              memoryGiB:
-                description: MemoryGiB is the accelerator's memory; informational
-                  (shown in status).
-                format: int32
-                minimum: 0
-                type: integer
               node:
                 description: Node is the Kubernetes node the hardware is in (the kubernetes.io/hostname
                   label value).
