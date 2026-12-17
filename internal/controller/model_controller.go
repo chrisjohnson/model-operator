@@ -3,6 +3,9 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	hexenc "encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -474,44 +477,88 @@ func (r *ModelReconciler) createIfMissing(ctx context.Context, m *v1alpha1.Model
 	return err
 }
 
-// apply creates obj or updates the fields this controller owns (owned by m).
+// specHashAnnotation records a hash of what this controller last asked for. Comparing the live object with the desired one
+// field by field never settled (the API server defaults and other controllers add fields), and an Update that drops what
+// others added makes them add it back: the Deployment controller's revision annotation, in a loop that bumped the
+// generation ten times a second (seen in the cluster, 2026-12-17). A hash of our own desired spec has no such trouble.
+const specHashAnnotation = "models.johnsonlab.dev/spec-hash"
+
+func specHash(spec any) (string, error) {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hexenc.EncodeToString(sum[:8]), nil
+}
+
+// apply creates obj or, when what it last asked for differs from what it wants now, updates the fields it owns. It reports
+// whether it wrote. Labels and annotations are merged into the live object: anything other controllers added stays.
 func (r *ModelReconciler) apply(ctx context.Context, m *v1alpha1.Model, desired client.Object) (bool, error) {
 	if err := controllerutil.SetControllerReference(m, desired, r.Scheme); err != nil {
 		return false, err
 	}
 	switch want := desired.(type) {
 	case *appsv1.Deployment:
+		h, err := specHash(want.Spec)
+		if err != nil {
+			return false, err
+		}
+		if want.Annotations == nil {
+			want.Annotations = map[string]string{}
+		}
+		want.Annotations[specHashAnnotation] = h
 		var cur appsv1.Deployment
-		err := r.Get(ctx, client.ObjectKeyFromObject(want), &cur)
+		err = r.Get(ctx, client.ObjectKeyFromObject(want), &cur)
 		if apierrors.IsNotFound(err) {
 			return true, r.Create(ctx, want, client.FieldOwner(fieldOwner))
 		}
 		if err != nil {
 			return false, err
 		}
-		if equality.Semantic.DeepDerivative(want.Spec, cur.Spec) && mapsEqual(want.Annotations, cur.Annotations) && mapsEqual(want.Labels, cur.Labels) {
+		if cur.Annotations[specHashAnnotation] == h && mapsEqual(want.Labels, cur.Labels) {
 			return false, nil
 		}
-		cur.Labels, cur.Annotations = want.Labels, want.Annotations
+		cur.Labels, cur.Annotations = mergeMaps(cur.Labels, want.Labels), mergeMaps(cur.Annotations, want.Annotations)
 		cur.Spec.Replicas, cur.Spec.Strategy, cur.Spec.Selector = want.Spec.Replicas, want.Spec.Strategy, want.Spec.Selector
 		cur.Spec.ProgressDeadlineSeconds, cur.Spec.Template = want.Spec.ProgressDeadlineSeconds, want.Spec.Template
 		return true, r.Update(ctx, &cur, client.FieldOwner(fieldOwner))
 	case *corev1.Service:
+		h, err := specHash(want.Spec)
+		if err != nil {
+			return false, err
+		}
+		if want.Annotations == nil {
+			want.Annotations = map[string]string{}
+		}
+		want.Annotations[specHashAnnotation] = h
 		var cur corev1.Service
-		err := r.Get(ctx, client.ObjectKeyFromObject(want), &cur)
+		err = r.Get(ctx, client.ObjectKeyFromObject(want), &cur)
 		if apierrors.IsNotFound(err) {
 			return true, r.Create(ctx, want, client.FieldOwner(fieldOwner))
 		}
 		if err != nil {
 			return false, err
 		}
-		if equality.Semantic.DeepDerivative(want.Spec.Ports, cur.Spec.Ports) && equality.Semantic.DeepEqual(want.Spec.Selector, cur.Spec.Selector) {
+		if cur.Annotations[specHashAnnotation] == h && mapsEqual(want.Labels, cur.Labels) {
 			return false, nil
 		}
-		cur.Labels, cur.Spec.Selector, cur.Spec.Ports = want.Labels, want.Spec.Selector, want.Spec.Ports
+		cur.Labels, cur.Annotations = mergeMaps(cur.Labels, want.Labels), mergeMaps(cur.Annotations, want.Annotations)
+		cur.Spec.Selector, cur.Spec.Ports = want.Spec.Selector, want.Spec.Ports
 		return true, r.Update(ctx, &cur, client.FieldOwner(fieldOwner))
 	}
 	return false, fmt.Errorf("apply: unsupported type %T", desired)
+}
+
+func mergeMaps(cur, want map[string]string) map[string]string {
+	out := make(map[string]string, len(cur)+len(want))
+	for k, v := range cur {
+		out[k] = v
+	}
+	for k, v := range want {
+		out[k] = v
+	}
+	return out
 }
 
 func mapsEqual(want, cur map[string]string) bool {
