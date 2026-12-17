@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -39,6 +41,8 @@ type ModelReconciler struct {
 	client.Client
 	Scheme  *runtime.Scheme
 	Options workload.Options
+	// Pods reads a fetch Job's log for download progress. Optional: nil (as in unit tests) means no progress.
+	Pods kubernetes.Interface
 }
 
 // HardwareIndex is the field index of Models by spec.hardware.
@@ -128,6 +132,9 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	artifactsReady := fetchState == v1alpha1.ArtifactReady
 	st.Artifacts = mergeArtifacts(&m, st.Artifacts, fetchState, fetchMsg)
+	if fetchState == v1alpha1.ArtifactDownloading {
+		r.addProgress(ctx, &m, workload.FetchName(&m, key), st.Artifacts)
+	}
 	switch fetchState {
 	case v1alpha1.ArtifactReady:
 		setCond(st, v1alpha1.ConditionArtifactsReady, metav1.ConditionTrue, "Verified", "all targets downloaded and verified", m.Generation)
@@ -229,10 +236,46 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.updateStatus(ctx, &m, st); err != nil {
 		return ctrl.Result{}, err
 	}
+	if fetchState == v1alpha1.ArtifactDownloading && r.Pods != nil {
+		return ctrl.Result{RequeueAfter: time.Minute}, nil // the script prints progress once a minute
+	}
 	if rolledOut || (!running && replicas > 0) {
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil // pod and Job events wake us; this covers missed ones
 	}
 	return ctrl.Result{}, nil
+}
+
+// addProgress fills BytesDownloaded/BytesTotal of the artifact being downloaded from the tail of the fetch Job's log. Best effort: a
+// log that cannot be read leaves the state as it was.
+func (r *ModelReconciler) addProgress(ctx context.Context, m *v1alpha1.Model, job string, arts []v1alpha1.ArtifactStatus) {
+	if r.Pods == nil {
+		return
+	}
+	pods, err := r.Pods.CoreV1().Pods(m.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + job})
+	if err != nil || len(pods.Items) == 0 {
+		return
+	}
+	tail := int64(40)
+	stream, err := r.Pods.CoreV1().Pods(m.Namespace).GetLogs(pods.Items[len(pods.Items)-1].Name, &corev1.PodLogOptions{TailLines: &tail}).Stream(ctx)
+	if err != nil {
+		return
+	}
+	defer stream.Close()
+	buf, _ := io.ReadAll(io.LimitReader(stream, 16<<10))
+	p, ok := workload.ParseProgress(string(buf))
+	if !ok {
+		return
+	}
+	for i, a := range m.Spec.Artifacts {
+		if a.Source.HuggingFace != nil && a.Source.HuggingFace.Path == p.Path {
+			for j := range arts {
+				if arts[j].Key == workload.ArtifactKey(m.Spec.Artifacts[i]) {
+					arts[j].BytesDownloaded, arts[j].BytesTotal = p.BytesDownloaded, p.BytesTotal
+					arts[j].Message = fmt.Sprintf("downloading: %d of %d MiB", p.BytesDownloaded>>20, p.BytesTotal>>20)
+				}
+			}
+		}
+	}
 }
 
 // placement resolves spec.hardware: a Hardware object, or else a Node's name (a CPU-only model).

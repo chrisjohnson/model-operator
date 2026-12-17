@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"sigs.k8s.io/yaml"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -89,7 +90,11 @@ func runManager(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := (&controller.ModelReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Options: workload.Options{DownloaderImage: *downloader}}).SetupWithManager(mgr); err != nil {
+	pods, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return err
+	}
+	if err := (&controller.ModelReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Pods: pods, Options: workload.Options{DownloaderImage: *downloader}}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&controller.HardwareReconciler{Client: mgr.GetClient(), Namespace: *namespace}).SetupWithManager(mgr); err != nil {

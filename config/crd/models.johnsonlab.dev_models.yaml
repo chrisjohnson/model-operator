@@ -351,6 +351,15 @@ spec:
                     ArtifactStatus tracks one download target. Targets are keyed by their identity (repo, revision, path, sha256), so a
                     shifted target is a new entry and the old one stays, marked retired, until it is pruned.
                   properties:
+                    bytesDownloaded:
+                      description: BytesDownloaded and BytesTotal are the download's
+                        progress while it runs (read from the fetch Job's log, about
+                        once a minute).
+                      format: int64
+                      type: integer
+                    bytesTotal:
+                      format: int64
+                      type: integer
                     key:
                       description: 'Key identifies the target: a hash of repo, revision,
                         path and sha256.'
