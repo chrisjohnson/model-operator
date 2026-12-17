@@ -25,10 +25,11 @@ type TANPayload struct {
 	Queues []TANQueue `json:"queues"`
 }
 
-// TANPlan builds the payload. Queues take-a-number already has but the catalog does not manage (the old strix-apu and
-// r9700-egpu queues, until they are retired) are sent as limits-only entries, because set-limits REMOVES any queue it
-// is not given. drop removes them instead.
-func TANPlan(cat Catalog, existing map[string]TANQueue, drop bool) TANPayload {
+// TANPlan builds the payload. The catalog is the authority: a queue take-a-number has that no running model maps to
+// (hardware that serves nothing now, or a retired one) is left out, and set-limits REMOVES any queue it is not given.
+// Only the queues named in keep (hardware not on the operator yet, such as strix-apu) are sent back unchanged, as
+// limits-only entries.
+func TANPlan(cat Catalog, existing map[string]TANQueue, keep []string) TANPayload {
 	var p TANPayload
 	managed := map[string]bool{}
 	for _, q := range cat.Queues {
@@ -37,16 +38,10 @@ func TANPlan(cat Catalog, existing map[string]TANQueue, drop bool) TANPayload {
 	// take-a-number gives a model to the LAST queue that lists it. Queues it already had and the catalog does not manage are
 	// sent first (limits only: they keep what they serve), so a managed queue that now serves a name (medium-dense moving from
 	// r9700-egpu to mana-vault) takes it over.
-	if !drop {
-		ids := make([]string, 0, len(existing))
-		for id := range existing {
-			if !managed[id] {
-				ids = append(ids, id)
-			}
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			e := existing[id]
+	kept := append([]string(nil), keep...)
+	sort.Strings(kept)
+	for _, id := range kept {
+		if e, ok := existing[id]; ok && !managed[id] {
 			p.Queues = append(p.Queues, TANQueue{ID: id, Limit: e.Limit, Unlimited: e.Unlimited})
 		}
 	}
@@ -142,7 +137,7 @@ func (t *TAN) Apply(ctx context.Context, p TANPayload) error {
 }
 
 // SyncTAN applies the catalog. An empty catalog changes nothing (the watcher's safety rule: never act on "nothing").
-func SyncTAN(ctx context.Context, t *TAN, cat Catalog, drop bool) (bool, error) {
+func SyncTAN(ctx context.Context, t *TAN, cat Catalog, keep []string) (bool, error) {
 	if len(cat.Queues) == 0 {
 		return false, nil
 	}
@@ -150,5 +145,5 @@ func SyncTAN(ctx context.Context, t *TAN, cat Catalog, drop bool) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	return true, t.Apply(ctx, TANPlan(cat, existing, drop))
+	return true, t.Apply(ctx, TANPlan(cat, existing, keep))
 }
