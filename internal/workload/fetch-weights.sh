@@ -6,7 +6,7 @@
 # In fetch mode a top-level file that weights.txt no longer lists (with its .sha256 marker or .partial) is deleted, so
 # dropping a line frees its disk (PRUNE=0 downloads only: the controller prunes after the server has switched to the new files). Nothing else writes this volume.
 set -eu
-LIST=/config/weights.txt DIR=/weights MODE="${MODE:-fetch}"
+LIST="${LIST:-/config/weights.txt}" DIR=/weights MODE="${MODE:-fetch}"
 missing=0
 if [ "$MODE" = fetch ]; then
   # One writer at a time. When Argo replaces this Job, the old pod can still be appending during its grace period while
