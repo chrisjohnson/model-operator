@@ -114,7 +114,7 @@ func runTANSync(args []string) error {
 	namespace := fs.String("namespace", "models", "namespace of the Hardware and Model objects")
 	url := fs.String("tan-url", "http://take-a-number.take-a-number.svc:4100", "take-a-number daemon (dashboard/API port)")
 	resync := fs.Duration("resync", 30*time.Second, "re-apply this often (repairs a take-a-number restart)")
-	drop := fs.Bool("drop-unmanaged", false, "remove queues that no Model maps to (default: keep them as they are)")
+	keep := fs.String("keep", "", "comma-separated queues take-a-number has that no Model maps to but must stay (hardware not on the operator yet); every other queue without a running model is removed")
 	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
 	file := fs.String("catalog-file", "", "read `kubectl get hardware,models -o json` from this file instead of the API (sandbox, dry run)")
 	if err := fs.Parse(args); err != nil {
@@ -123,7 +123,7 @@ func runTANSync(args []string) error {
 	ctrl.SetLogger(zap.New())
 	tan := &consumer.TAN{BaseURL: *url}
 	apply := func(ctx context.Context, cat consumer.Catalog) error {
-		_, err := consumer.SyncTAN(ctx, tan, cat, *drop)
+		_, err := consumer.SyncTAN(ctx, tan, cat, splitList(*keep))
 		return err
 	}
 	if *file != "" {
@@ -148,12 +148,7 @@ func runLiteLLMSync(args []string) error {
 	if key == "" {
 		return fmt.Errorf("environment variable %s is empty", *keyEnv)
 	}
-	var names []string
-	for _, n := range strings.Split(*adopt, ",") {
-		if n = strings.TrimSpace(n); n != "" {
-			names = append(names, n)
-		}
-	}
+	names := splitList(*adopt)
 	ctrl.SetLogger(zap.New())
 	l := &consumer.LiteLLM{BaseURL: *url, Key: key}
 	apply := func(ctx context.Context, cat consumer.Catalog) error {
@@ -292,4 +287,15 @@ func runRenderWorkload(args []string) error {
 		fmt.Print(string(b))
 	}
 	return nil
+}
+
+// splitList reads a comma-separated flag.
+func splitList(s string) []string {
+	var out []string
+	for _, n := range strings.Split(s, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }

@@ -16,7 +16,7 @@ Also implemented and unit-tested: the three pull consumers (below). Not yet: dow
 ## Consumers (all read the CRs from the Kubernetes API, read-only; each is a subcommand of the same image)
 - `tan-sync`: builds one take-a-number queue per hardware (limit = `Hardware.spec.queue.limit` or the sum of its running
   models' slots; models = public ids and aliases) and POSTs it to `/api/set-limits` every resync. set-limits **removes any queue it
-  is not given**, so queues the catalog does not manage are re-sent as they are (`--drop-unmanaged` to remove them).
+  is not given**, so queues the catalog does not manage are removed, except those named in `--keep` (hardware not on the operator yet).
 - `litellm-sync`: creates, updates and deletes LiteLLM rows (`model_info.managed_by = model-operator`; one row per public id and alias).
   A model is registered when it first becomes ready and keeps its row through restarts; Stopped or deleted removes it. Rows it does
   not own are never touched unless named in `--adopt` (how a legacy role such as `medium-dense` is taken over). It does nothing when
