@@ -165,6 +165,9 @@ func runRenderOpenCode(args []string) error {
 	output := fs.String("output", "-", "file to write (- for stdout); written atomically")
 	baseURL := fs.String("base-url", "https://models.k.johnsonlab.dev/v1", "the queue-gated OpenAI-compatible endpoint")
 	keyEnv := fs.String("api-key-env", "LOCAL_AI_MACHINE_API_KEY", "environment variable that holds the key")
+	plugin := fs.String("tan-plugin", "", "take-a-number plugin spec (e.g. github:chrisjohnson/take-a-number#v0.9.0): also write its `queues` option")
+	instance := fs.String("tan-instance", "opencode", "the plugin's instance name")
+	baseConfig := fs.String("base-config", "", "the global opencode.json: its plugin queues the catalog does not manage are carried over")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -184,7 +187,13 @@ func runRenderOpenCode(args []string) error {
 	if len(cat.Models) == 0 {
 		return fmt.Errorf("no models in the input: refusing to write an empty config")
 	}
-	raw, err := consumer.OpenCode(cat, consumer.OpenCodeOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv})
+	var base []byte
+	if *baseConfig != "" {
+		if base, err = os.ReadFile(*baseConfig); err != nil {
+			return err
+		}
+	}
+	raw, err := consumer.OpenCode(cat, consumer.OpenCodeOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv, Plugin: *plugin, PluginInstance: *instance, BaseConfig: base})
 	if err != nil {
 		return err
 	}
