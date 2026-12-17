@@ -1,0 +1,495 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: models.models.johnsonlab.dev
+spec:
+  group: models.johnsonlab.dev
+  names:
+    kind: Model
+    listKind: ModelList
+    plural: models
+    shortNames:
+    - mdl
+    singular: model
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.publicId
+      name: Public
+      type: string
+    - jsonPath: .spec.state
+      name: State
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.ready
+      name: Ready
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Model is one model served on one piece of hardware.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ModelSpec is the desired state of one served model on one
+              piece of hardware.
+            properties:
+              aliases:
+                description: Aliases are extra names callers may use for this model
+                  (old role names while they migrate).
+                items:
+                  type: string
+                maxItems: 8
+                type: array
+              artifacts:
+                description: Artifacts are the download targets (files). Each is tracked
+                  on its own in status.
+                items:
+                  description: ArtifactSpec is one file to download and verify.
+                  properties:
+                    name:
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    sha256:
+                      description: SHA256 of the file (for Hugging Face, the LFS oid).
+                      pattern: ^[0-9a-f]{64}$
+                      type: string
+                    sizeBytes:
+                      description: SizeBytes of the file.
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    source:
+                      description: ArtifactSource says where the bytes come from.
+                      properties:
+                        huggingFace:
+                          description: HuggingFaceSource is a file of a Hugging Face
+                            repository at a full commit.
+                          properties:
+                            path:
+                              description: Path of the file in the repository (also
+                                its name on the volume).
+                              pattern: ^[A-Za-z0-9._-]+$
+                              type: string
+                            repo:
+                              pattern: ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$
+                              type: string
+                            revision:
+                              description: 'Revision is a full 40-character commit
+                                (never a branch: the file must not change under the
+                                checksum).'
+                              pattern: ^[0-9a-f]{40}$
+                              type: string
+                          required:
+                          - path
+                          - repo
+                          - revision
+                          type: object
+                      required:
+                      - huggingFace
+                      type: object
+                  required:
+                  - name
+                  - sha256
+                  - sizeBytes
+                  - source
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              hardware:
+                description: Hardware is a Hardware object's name, or a Node's name
+                  for a CPU-only model.
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              name:
+                description: Name is this model's name on the hardware ("default"
+                  today). The public id is <hardware>/<name>.
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              runtime:
+                description: Runtime says how the model is served.
+                properties:
+                  config:
+                    description: |-
+                      Config is the engine's own configuration tree. The adapter overrides the keys that spec.serving decides
+                      (context length, concurrent slots), the model path and the listen address.
+                    x-kubernetes-preserve-unknown-fields: true
+                  engine:
+                    description: Engine selects the adapter that turns this spec into
+                      the engine's own configuration.
+                    enum:
+                    - radiance
+                    - fake
+                    type: string
+                  image:
+                    description: Image is the engine image, pinned by digest.
+                    minLength: 1
+                    type: string
+                  modelArtifact:
+                    description: ModelArtifact names the artifact that is the model
+                      file. Defaults to the first artifact.
+                    type: string
+                  resources:
+                    description: Resources of the engine container. The hardware's
+                      device resource is added to limits for you.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  runtimeClassName:
+                    description: RuntimeClassName, for example memlock (granted per
+                      namespace by the cluster policy).
+                    type: string
+                  servedModelName:
+                    description: ServedModelName is the model id the engine answers
+                      to. Defaults to <hardware>-<name>.
+                    type: string
+                  startupTimeoutSeconds:
+                    default: 900
+                    description: StartupTimeoutSeconds is how long the engine may
+                      take to become healthy (loading weights).
+                    format: int32
+                    minimum: 10
+                    type: integer
+                required:
+                - engine
+                - image
+                type: object
+              serving:
+                description: |-
+                  Serving is the contract harnesses care about. It is the single source of truth: the engine adapter derives the
+                  engine's own settings from it.
+                properties:
+                  capabilities:
+                    description: Capabilities are boolean features harnesses switch
+                      on.
+                    properties:
+                      reasoning:
+                        type: boolean
+                      toolCalls:
+                        type: boolean
+                    type: object
+                  contextTokens:
+                    description: ContextTokens is the maximum context length.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  maxConcurrentSlots:
+                    description: MaxConcurrentSlots is how many requests the server
+                      decodes at once.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  maxOutputTokens:
+                    description: MaxOutputTokens is the largest completion a harness
+                      should ask for.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  modalities:
+                    description: Modalities lists what the model accepts and produces.
+                    properties:
+                      input:
+                        default:
+                        - text
+                        items:
+                          description: Modality is one kind of content.
+                          enum:
+                          - text
+                          - image
+                          - audio
+                          - video
+                          - pdf
+                          type: string
+                        type: array
+                      output:
+                        default:
+                        - text
+                        items:
+                          description: Modality is one kind of content.
+                          enum:
+                          - text
+                          - image
+                          - audio
+                          - video
+                          - pdf
+                          type: string
+                        type: array
+                    type: object
+                required:
+                - contextTokens
+                - maxConcurrentSlots
+                - maxOutputTokens
+                type: object
+              state:
+                default: Running
+                description: State is Running or Stopped (replicas 0, which frees
+                  the device).
+                enum:
+                - Running
+                - Stopped
+                type: string
+              storage:
+                description: Storage is the volume the artifacts live on.
+                properties:
+                  class:
+                    description: Class is the StorageClass of a claim the controller
+                      creates and owns.
+                    type: string
+                  existingClaim:
+                    description: ExistingClaim is a PersistentVolumeClaim in this
+                      namespace that holds the artifacts (adopting a volume).
+                    type: string
+                  size:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Size is the requested size of that claim.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                type: object
+                x-kubernetes-validations:
+                - message: set existingClaim, or class and size
+                  rule: (has(self.existingClaim) && self.existingClaim != '') != (has(self.class)
+                    && self.class != '')
+                - message: size is required with class
+                  rule: '!has(self.class) || self.class == '''' || has(self.size)'
+            required:
+            - hardware
+            - name
+            - runtime
+            - serving
+            - storage
+            type: object
+          status:
+            description: ModelStatus is what the controller observed. Consumers (LiteLLM,
+              take-a-number, harness sync) read it.
+            properties:
+              artifacts:
+                items:
+                  description: |-
+                    ArtifactStatus tracks one download target. Targets are keyed by their identity (repo, revision, path, sha256), so a
+                    shifted target is a new entry and the old one stays, marked retired, until it is pruned.
+                  properties:
+                    key:
+                      description: 'Key identifies the target: a hash of repo, revision,
+                        path and sha256.'
+                      type: string
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      type: string
+                    name:
+                      type: string
+                    retired:
+                      description: Retired is true for a target that is no longer
+                        in the spec but whose file may still be on the volume.
+                      type: boolean
+                    state:
+                      description: ArtifactState is the progress of one artifact.
+                      enum:
+                      - Pending
+                      - Downloading
+                      - Ready
+                      - Failed
+                      type: string
+                  required:
+                  - key
+                  - name
+                  - state
+                  type: object
+                type: array
+              artifactsKey:
+                description: ArtifactsKey is the hash of the target set the running
+                  workload was started with.
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              effective:
+                description: Effective is what the running pod was started with.
+                properties:
+                  contextTokens:
+                    format: int64
+                    type: integer
+                  maxConcurrentSlots:
+                    format: int32
+                    type: integer
+                type: object
+              endpoint:
+                description: Endpoint is the OpenAI-compatible base URL inside the
+                  cluster.
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                description: Phase summarises a Model.
+                enum:
+                - Pending
+                - Downloading
+                - Starting
+                - Ready
+                - Stopped
+                - Degraded
+                type: string
+              publicId:
+                description: 'PublicID is <hardware>/<name>: what consumers register.'
+                type: string
+              ready:
+                description: 'Ready is true while the engine is serving: consumers
+                  register a model only then.'
+                type: boolean
+              servedModelName:
+                description: ServedModelName is the model id to send to the engine.
+                type: string
+            required:
+            - ready
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be <spec.hardware>-<spec.name>
+          rule: self.metadata.name == self.spec.hardware + '-' + self.spec.name
+    served: true
+    storage: true
+    subresources:
+      status: {}
