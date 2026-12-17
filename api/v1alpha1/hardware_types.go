@@ -16,11 +16,6 @@ type HardwareSpec struct {
 	// +optional
 	Device *DeviceSpec `json:"device,omitempty"`
 
-	// MemoryGiB is the accelerator's memory; informational (shown in status).
-	// +optional
-	// +kubebuilder:validation:Minimum=0
-	MemoryGiB int32 `json:"memoryGiB,omitempty"`
-
 	// Tolerations are added to every pod placed here. Nothing is tainted today, so this is normally empty.
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
@@ -47,6 +42,12 @@ type DeviceSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=32
 	Arch string `json:"arch,omitempty"`
+
+	// VRAMGiB is the memory on the accelerator itself (VRAM; for an APU, the share of system memory the GPU can address).
+	// Informational. It is NOT the host RAM an engine also needs (pinned tables, caches): that is spec.resources on the Model.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	VRAMGiB int32 `json:"vramGiB,omitempty"`
 
 	// Count is how many devices a model on this hardware requests.
 	// +kubebuilder:default=1
@@ -91,6 +92,7 @@ type HardwareStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=hardware,singular=hardware,shortName=hw
 // +kubebuilder:printcolumn:name="Device",type=string,JSONPath=`.spec.device.model`
+// +kubebuilder:printcolumn:name="VRAM",type=integer,JSONPath=`.spec.device.vramGiB`
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.spec.node`
 // +kubebuilder:printcolumn:name="Ready",type=boolean,JSONPath=`.status.nodeReady`
 // +kubebuilder:printcolumn:name="Queue",type=integer,JSONPath=`.status.queueLimit`
