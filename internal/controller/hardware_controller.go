@@ -2,11 +2,15 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"sort"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -61,11 +65,14 @@ func (r *HardwareReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.Get(ctx, req.NamespacedName, &hw); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	st := v1alpha1.HardwareStatus{ObservedGeneration: hw.Generation, Conditions: hw.Status.Conditions}
+	// copy the conditions: SetStatusCondition edits in place, and sharing the slice made the "did anything change" check below compare a thing with itself
+	st := v1alpha1.HardwareStatus{ObservedGeneration: hw.Generation, Conditions: append([]metav1.Condition(nil), hw.Status.Conditions...)}
 
 	var node corev1.Node
+	nodeFound := false
 	switch err := r.Get(ctx, types.NamespacedName{Name: hw.Spec.Node}, &node); {
 	case err == nil:
+		nodeFound = true
 		for _, c := range node.Status.Conditions {
 			if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue {
 				st.NodeReady = true
@@ -87,6 +94,41 @@ func (r *HardwareReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 	sort.Strings(st.Models)
+
+	// The device: is it on the node, and do the running models ask for more than the node has?
+	if hw.Spec.Device != nil {
+		want := hw.Spec.Device.Count
+		if want == 0 {
+			want = 1
+		}
+		have := int64(0)
+		if q, ok := node.Status.Allocatable[corev1.ResourceName(hw.Spec.Device.Resource)]; ok && nodeFound {
+			have = q.Value()
+		}
+		running := int64(0)
+		var names []string
+		for _, m := range models.Items {
+			if m.Spec.State != v1alpha1.StateStopped {
+				running++
+				names = append(names, m.PublicID())
+			}
+		}
+		sort.Strings(names)
+		cond := metav1.Condition{Type: "DeviceAvailable", ObservedGeneration: hw.Generation}
+		if have >= int64(want) {
+			cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, "Allocatable", fmt.Sprintf("node %s offers %d %s", hw.Spec.Node, have, hw.Spec.Device.Resource)
+		} else {
+			cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, "NotOffered", fmt.Sprintf("node %s offers %d %s, a model needs %d (is the device plugin running?)", hw.Spec.Node, have, hw.Spec.Device.Resource, want)
+		}
+		meta.SetStatusCondition(&st.Conditions, cond)
+		over := metav1.Condition{Type: "Oversubscribed", ObservedGeneration: hw.Generation}
+		if have > 0 && running*int64(want) > have {
+			over.Status, over.Reason, over.Message = metav1.ConditionTrue, "TooManyRunning", fmt.Sprintf("%d running models (%s) each need %d %s, the node offers %d: only some can start; stop the others (spec.state: Stopped)", running, strings.Join(names, ", "), want, hw.Spec.Device.Resource, have)
+		} else {
+			over.Status, over.Reason, over.Message = metav1.ConditionFalse, "Fits", "running models fit the device"
+		}
+		meta.SetStatusCondition(&st.Conditions, over)
+	}
 	st.QueueLimit = slots
 	if hw.Spec.Queue != nil && hw.Spec.Queue.Limit != nil {
 		st.QueueLimit = *hw.Spec.Queue.Limit

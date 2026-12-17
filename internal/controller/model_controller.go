@@ -217,7 +217,11 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		setCond(st, v1alpha1.ConditionWorkloadReady, metav1.ConditionFalse, "WaitingForArtifacts", "downloads are not finished", m.Generation)
 	default:
 		st.Phase = v1alpha1.PhaseStarting
-		setCond(st, v1alpha1.ConditionWorkloadReady, metav1.ConditionFalse, "Starting", "engine is starting", m.Generation)
+		reason, msg := "Starting", "engine is starting"
+		if why := r.unschedulable(ctx, &m); why != "" {
+			reason, msg = "Unschedulable", why // typically the device is held by another pod, or its node lacks it
+		}
+		setCond(st, v1alpha1.ConditionWorkloadReady, metav1.ConditionFalse, reason, msg, m.Generation)
 	}
 
 	// 6. housekeeping once the server runs on this target set: prune old files, drop stale objects
@@ -243,6 +247,25 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil // pod and Job events wake us; this covers missed ones
 	}
 	return ctrl.Result{}, nil
+}
+
+// unschedulable returns the scheduler's message when one of the model's engine pods cannot be placed.
+func (r *ModelReconciler) unschedulable(ctx context.Context, m *v1alpha1.Model) string {
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(m.Namespace), client.MatchingLabels{v1alpha1.ModelLabel: m.Name}); err != nil {
+		return ""
+	}
+	for _, p := range pods.Items {
+		if p.Labels[v1alpha1.RoleLabel] == "downloader" {
+			continue
+		}
+		for _, c := range p.Status.Conditions {
+			if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
+				return c.Message
+			}
+		}
+	}
+	return ""
 }
 
 // addProgress fills BytesDownloaded/BytesTotal of the artifact being downloaded from the tail of the fetch Job's log. Best effort: a
