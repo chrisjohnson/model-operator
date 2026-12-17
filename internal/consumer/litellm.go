@@ -100,7 +100,9 @@ type Actions struct {
 }
 
 // Plan diffs desired against existing. adopt lists names of unowned rows that may be taken over (updated in place, tagged).
-func Plan(desired, existing []Row, adopt []string) Actions {
+// retire lists names of unowned rows to delete when no model wants the name (a role that is being retired, such as one that was served by hardware
+// that has left the cluster); a name that some model wants is never deleted by it.
+func Plan(desired, existing []Row, adopt, retire []string) Actions {
 	var a Actions
 	byName := map[string]Row{}
 	for _, r := range existing {
@@ -109,6 +111,10 @@ func Plan(desired, existing []Row, adopt []string) Actions {
 	adoptOK := map[string]bool{}
 	for _, n := range adopt {
 		adoptOK[n] = true
+	}
+	retireOK := map[string]bool{}
+	for _, n := range retire {
+		retireOK[n] = true
 	}
 	want := map[string]bool{}
 	for _, d := range desired {
@@ -128,7 +134,7 @@ func Plan(desired, existing []Row, adopt []string) Actions {
 		}
 	}
 	for _, r := range existing {
-		if r.Managed && !want[r.Name] {
+		if !want[r.Name] && (r.Managed || retireOK[r.Name]) {
 			a.Delete = append(a.Delete, r)
 		}
 	}
@@ -257,8 +263,8 @@ func (l *LiteLLM) Delete(ctx context.Context, r Row) error {
 }
 
 // SyncLiteLLM applies the catalog. It changes nothing when the catalog has no models at all (a failed read must not
-// empty the gateway) and never touches rows it does not own.
-func SyncLiteLLM(ctx context.Context, l *LiteLLM, cat Catalog, adopt []string) (Actions, error) {
+// empty the gateway) and never touches rows it does not own, except the names it was told to adopt or retire.
+func SyncLiteLLM(ctx context.Context, l *LiteLLM, cat Catalog, adopt, retire []string) (Actions, error) {
 	if len(cat.Models) == 0 {
 		return Actions{}, nil
 	}
@@ -266,7 +272,7 @@ func SyncLiteLLM(ctx context.Context, l *LiteLLM, cat Catalog, adopt []string) (
 	if err != nil {
 		return Actions{}, err
 	}
-	a := Plan(DesiredRows(cat, existing), existing, adopt)
+	a := Plan(DesiredRows(cat, existing), existing, adopt, retire)
 	for _, r := range a.Create {
 		if err := l.Create(ctx, r); err != nil {
 			return a, err

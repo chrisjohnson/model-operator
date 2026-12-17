@@ -36,25 +36,46 @@ func TestPlan(t *testing.T) {
 	}
 
 	// nothing exists: create both
-	if a := Plan(want, nil, nil); len(a.Create) != 2 || len(a.Update)+len(a.Delete) != 0 {
+	if a := Plan(want, nil, nil, nil); len(a.Create) != 2 || len(a.Update)+len(a.Delete) != 0 {
 		t.Errorf("%+v", a)
 	}
 	// the legacy row exists, unowned: a conflict, not touched
 	legacy := []Row{{ID: "legacy-id", Name: "medium-dense", Model: "openai/x", APIBase: "http://old"}}
-	a := Plan(want, legacy, nil)
+	a := Plan(want, legacy, nil, nil)
 	if len(a.Conflicts) != 1 || a.Conflicts[0] != "medium-dense" || len(a.Create) != 1 {
 		t.Errorf("%+v", a)
 	}
 	// adopted: updated in place under its own id
-	a = Plan(want, legacy, []string{"medium-dense"})
+	a = Plan(want, legacy, []string{"medium-dense"}, nil)
 	if len(a.Update) != 1 || a.Update[0].ID != "legacy-id" || len(a.Conflicts) != 0 {
 		t.Errorf("%+v", a)
 	}
 	// identical managed rows: no work; a row of a vanished model: deleted; an unowned row: left alone
 	same := append([]Row(nil), want...)
 	same = append(same, Row{ID: "mo-gone", Name: "gone/default", Managed: true}, Row{ID: "other", Name: "deepseek-flash"})
-	a = Plan(want, same, nil)
+	a = Plan(want, same, nil, nil)
 	if len(a.Create)+len(a.Update) != 0 || len(a.Delete) != 1 || a.Delete[0].Name != "gone/default" {
+		t.Errorf("%+v", a)
+	}
+}
+
+func TestPlanRetire(t *testing.T) {
+	cat := Build(nil, []v1alpha1.Model{mdl("mana-vault", "default", 2, v1alpha1.StateRunning, true)})
+	want := DesiredRows(cat, nil)
+	existing := append([]Row(nil), want...)
+	existing = append(existing, Row{ID: "old", Name: "big-moe"}, Row{ID: "keep", Name: "small-moe"})
+	// only the retired name goes; other unowned rows stay
+	a := Plan(want, existing, nil, []string{"big-moe"})
+	if len(a.Delete) != 1 || a.Delete[0].ID != "old" {
+		t.Errorf("%+v", a)
+	}
+	// a name some model wants is never retired (it is a conflict or an adoption instead)
+	a = Plan(want, existing, nil, []string{"mana-vault/default"})
+	if len(a.Delete) != 0 {
+		t.Errorf("%+v", a)
+	}
+	// without --retire nothing unowned is deleted
+	if a := Plan(want, existing, nil, nil); len(a.Delete) != 0 {
 		t.Errorf("%+v", a)
 	}
 }
@@ -94,16 +115,16 @@ func TestSyncLiteLLMEndToEnd(t *testing.T) {
 	l := &LiteLLM{BaseURL: srv.URL, Key: "k"}
 	cat := Build(nil, []v1alpha1.Model{mdl("mana-vault", "default", 2, v1alpha1.StateRunning, true)})
 
-	if a, err := SyncLiteLLM(context.Background(), l, Catalog{}, nil); err != nil || len(f.calls) != 0 || len(a.Create) != 0 {
+	if a, err := SyncLiteLLM(context.Background(), l, Catalog{}, nil, nil); err != nil || len(f.calls) != 0 || len(a.Create) != 0 {
 		t.Fatalf("an empty catalog must do nothing, not even read: %v %v", err, f.calls)
 	}
-	a, err := SyncLiteLLM(context.Background(), l, cat, nil)
+	a, err := SyncLiteLLM(context.Background(), l, cat, nil, nil)
 	if err != nil || len(a.Create) != 1 {
 		t.Fatalf("%v %+v", err, a)
 	}
 	// second pass: what was created reads back as identical, so no writes
 	f.calls = nil
-	a, err = SyncLiteLLM(context.Background(), l, cat, nil)
+	a, err = SyncLiteLLM(context.Background(), l, cat, nil, nil)
 	if err != nil || len(a.Create)+len(a.Update)+len(a.Delete) != 0 {
 		t.Fatalf("not idempotent: %v %+v", err, a)
 	}
@@ -111,7 +132,7 @@ func TestSyncLiteLLMEndToEnd(t *testing.T) {
 		t.Errorf("calls = %v", f.calls)
 	}
 	// a wrong key is an error, not silence
-	if _, err := SyncLiteLLM(context.Background(), &LiteLLM{BaseURL: srv.URL, Key: "bad"}, cat, nil); err == nil {
+	if _, err := SyncLiteLLM(context.Background(), &LiteLLM{BaseURL: srv.URL, Key: "bad"}, cat, nil, nil); err == nil {
 		t.Error("expected an auth error")
 	}
 }

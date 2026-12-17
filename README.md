@@ -19,12 +19,15 @@ Also implemented and unit-tested: the three pull consumers (below). Not yet: dow
   is not given**, so queues the catalog does not manage are removed, except those named in `--keep` (hardware not on the operator yet).
 - `litellm-sync`: creates, updates and deletes LiteLLM rows (`model_info.managed_by = model-operator`; one row per public id and alias).
   A model is registered when it first becomes ready and keeps its row through restarts; Stopped or deleted removes it. Rows it does
-  not own are never touched unless named in `--adopt` (how a legacy role such as `medium-dense` is taken over). It does nothing when
+  not own are never touched unless named in `--adopt` (how a legacy role such as `medium-dense` is taken over) or `--retire` (deleted
+  when no model wants the name: how a role whose hardware has left the cluster, such as `big-moe`, is removed; idempotent, drop the flag afterwards). It does nothing when
   the catalog is empty. The create and delete calls (`POST /model/new`, `POST /model/delete`) are from the docs, not yet exercised
   against this cluster's LiteLLM; the update call is the one this cluster already uses.
 - `render-opencode`: `kubectl get hardware,models -n models -o json | model-operator render-opencode --output extra.json`, for
   `OPENCODE_CONFIG` (merges over the global config; checked on OpenCode 1.18.34, where a provider per hardware and a model id
-  of `<hardware>/<name>` load with their limits and capabilities).
+  of `<hardware>/<name>` load with their limits and capabilities). With `--watch --output FILE` it keeps running (reads the API like the
+  other watchers, re-renders on any change and every `--resync`, rewrites FILE atomically only when the content changes): the T3 pod's
+  `opencode-render` sidecar uses it, with `--base-config` carrying over what the catalog does not manage.
 
 ## Rehearsed in a sandbox (2026-12-17, `dev-modeltest`, deleted afterwards)
 A throwaway LiteLLM 1.113.5 + Postgres, take-a-number 0.9.2 (daemon and proxy) and the fake engine, with the two watchers reading a
