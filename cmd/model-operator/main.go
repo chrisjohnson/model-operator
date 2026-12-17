@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -138,6 +139,7 @@ func runLiteLLMSync(args []string) error {
 	url := fs.String("litellm-url", "http://litellm.litellm.svc:4000", "LiteLLM proxy (management API)")
 	keyEnv := fs.String("key-env", "LITELLM_MASTER_KEY", "environment variable holding the admin key")
 	adopt := fs.String("adopt", "", "comma-separated names of existing rows this watcher may take over (a migrated role name)")
+	retire := fs.String("retire", "", "comma-separated names of existing rows to delete when no model wants them (a retired role name); idempotent, remove the flag afterwards")
 	resync := fs.Duration("resync", 30*time.Second, "re-apply this often")
 	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
 	file := fs.String("catalog-file", "", "read `kubectl get hardware,models -o json` from this file instead of the API (sandbox, dry run)")
@@ -148,11 +150,11 @@ func runLiteLLMSync(args []string) error {
 	if key == "" {
 		return fmt.Errorf("environment variable %s is empty", *keyEnv)
 	}
-	names := splitList(*adopt)
+	names, retired := splitList(*adopt), splitList(*retire)
 	ctrl.SetLogger(zap.New())
 	l := &consumer.LiteLLM{BaseURL: *url, Key: key}
 	apply := func(ctx context.Context, cat consumer.Catalog) error {
-		a, err := consumer.SyncLiteLLM(ctx, l, cat, names)
+		a, err := consumer.SyncLiteLLM(ctx, l, cat, names, retired)
 		if len(a.Create)+len(a.Update)+len(a.Delete) > 0 || len(a.Conflicts) > 0 {
 			ctrl.Log.Info("litellm", "created", len(a.Create), "updated", len(a.Update), "deleted", len(a.Delete), "conflicts", a.Conflicts)
 		}
@@ -174,9 +176,48 @@ func runRenderOpenCode(args []string) error {
 	keyEnv := fs.String("api-key-env", "LOCAL_AI_MACHINE_API_KEY", "environment variable that holds the key")
 	plugin := fs.String("tan-plugin", "", "take-a-number plugin spec (e.g. github:chrisjohnson/take-a-number#v0.9.0): also write its `queues` option")
 	instance := fs.String("tan-instance", "opencode", "the plugin's instance name")
-	baseConfig := fs.String("base-config", "", "the global opencode.json: its plugin queues the catalog does not manage are carried over")
+	baseConfig := fs.String("base-config", "", "the global opencode.json: its plugin queues the catalog does not manage are carried over (re-read on every pass in --watch mode)")
+	watch := fs.Bool("watch", false, "keep running: re-render into --output whenever a Hardware or Model changes and every --resync (reads the API; needs --output)")
+	namespace := fs.String("namespace", "models", "namespace of the Hardware and Model objects (--watch)")
+	resync := fs.Duration("resync", 60*time.Second, "re-render this often (--watch)")
+	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address (--watch)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	render := func(cat consumer.Catalog) ([]byte, error) {
+		if len(cat.Models) == 0 {
+			return nil, fmt.Errorf("no models in the input: refusing to write an empty config")
+		}
+		var base []byte
+		if *baseConfig != "" {
+			var err error
+			if base, err = os.ReadFile(*baseConfig); err != nil {
+				return nil, err
+			}
+		}
+		raw, err := consumer.OpenCode(cat, consumer.OpenCodeOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv, Plugin: *plugin, PluginInstance: *instance, BaseConfig: base})
+		if err != nil {
+			return nil, err
+		}
+		return append(raw, '\n'), nil
+	}
+	if *watch {
+		if *output == "-" {
+			return fmt.Errorf("--watch needs --output")
+		}
+		ctrl.SetLogger(zap.New())
+		apply := func(ctx context.Context, cat consumer.Catalog) error {
+			raw, err := render(cat)
+			if err != nil {
+				return err
+			}
+			changed, err := writeFileIfChanged(*output, raw)
+			if changed {
+				ctrl.Log.Info("opencode config written", "path", *output, "bytes", len(raw))
+			}
+			return err
+		}
+		return consumer.Watch(ctrl.SetupSignalHandler(), "render-opencode", *namespace, *resync, *metrics, apply)
 	}
 	in := os.Stdin
 	if *input != "-" {
@@ -191,28 +232,29 @@ func runRenderOpenCode(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(cat.Models) == 0 {
-		return fmt.Errorf("no models in the input: refusing to write an empty config")
-	}
-	var base []byte
-	if *baseConfig != "" {
-		if base, err = os.ReadFile(*baseConfig); err != nil {
-			return err
-		}
-	}
-	raw, err := consumer.OpenCode(cat, consumer.OpenCodeOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv, Plugin: *plugin, PluginInstance: *instance, BaseConfig: base})
+	raw, err := render(cat)
 	if err != nil {
 		return err
 	}
 	if *output == "-" {
-		_, err = os.Stdout.Write(append(raw, '\n'))
+		_, err = os.Stdout.Write(raw)
 		return err
 	}
-	tmp := *output + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o644); err != nil {
-		return err
+	_, err = writeFileIfChanged(*output, raw)
+	return err
+}
+
+// writeFileIfChanged writes atomically (temp file in the same directory, then rename) and only when the content differs, so a
+// reader (OpenCode starting) never sees a half-written file and an unchanged catalog does not touch the file.
+func writeFileIfChanged(path string, raw []byte) (bool, error) {
+	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, raw) {
+		return false, nil
 	}
-	return os.Rename(tmp, *output)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return false, err
+	}
+	return true, os.Rename(tmp, path)
 }
 
 // runRenderWorkload prints what the controller would create for a Model (as YAML), without a cluster: a dry run for review, and
