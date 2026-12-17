@@ -330,11 +330,12 @@ func (r *ModelReconciler) placement(ctx context.Context, m *v1alpha1.Model) (wor
 
 // ensureFetch makes the fetch ConfigMap and Job for the current target set exist and reports how far they are.
 func (r *ModelReconciler) ensureFetch(ctx context.Context, m *v1alpha1.Model, key string, pl workload.Placement) (v1alpha1.ArtifactState, string, error) {
-	if len(m.Spec.Artifacts) == 0 {
-		return v1alpha1.ArtifactReady, "no artifacts", nil
-	}
+	// The ConfigMap is needed even with nothing to download: the server's init container mounts it.
 	if err := r.createIfMissing(ctx, m, workload.FetchConfigMap(m, key), true); err != nil {
 		return "", "", err
+	}
+	if len(m.Spec.Artifacts) == 0 {
+		return v1alpha1.ArtifactReady, "no artifacts", nil
 	}
 	job := workload.FetchJob(m, key, pl, r.Options)
 	if err := r.createIfMissing(ctx, m, job, true); err != nil {

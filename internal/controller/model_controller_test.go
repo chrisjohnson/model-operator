@@ -448,3 +448,17 @@ func TestStartingModelReportsUnschedulable(t *testing.T) {
 		t.Errorf("conditions = %+v", got.Status.Conditions)
 	}
 }
+
+func TestModelWithoutArtifactsStillGetsItsFetchConfigMap(t *testing.T) {
+	m := newModel()
+	m.Spec.Artifacts = nil
+	r, c := harness(t, m, newHardware(), claim())
+	step(t, r, m.Name)
+	d := get(t, c, &appsv1.Deployment{}, m.Name) // nothing to download: the server starts at once
+	// the init container mounts the fetch ConfigMap: without it the pod would sit in ContainerCreating
+	cm := d.Spec.Template.Spec.Volumes[0].ConfigMap.Name
+	get(t, c, &corev1.ConfigMap{}, cm)
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: cm}, &batchv1.Job{}); !apierrors.IsNotFound(err) {
+		t.Error("no artifacts, no download job")
+	}
+}
