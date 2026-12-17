@@ -36,6 +36,18 @@ type DeviceSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Resource string `json:"resource"`
 
+	// Model is the short name of the accelerator, as people say it: "R9700", "8060S". Shown next to the hardware name
+	// (take-a-number's queue title, `kubectl get hw`). Not a marketing string: no vendor, no board maker.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	Model string `json:"model,omitempty"`
+
+	// Arch is the GPU architecture the engines target, for example gfx1201 (R9700) or gfx1151 (Strix Halo's 8060S).
+	// Informational.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	Arch string `json:"arch,omitempty"`
+
 	// Count is how many devices a model on this hardware requests.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
@@ -78,6 +90,7 @@ type HardwareStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=hardware,singular=hardware,shortName=hw
+// +kubebuilder:printcolumn:name="Device",type=string,JSONPath=`.spec.device.model`
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.spec.node`
 // +kubebuilder:printcolumn:name="Ready",type=boolean,JSONPath=`.status.nodeReady`
 // +kubebuilder:printcolumn:name="Queue",type=integer,JSONPath=`.status.queueLimit`

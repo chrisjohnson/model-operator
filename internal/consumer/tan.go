@@ -15,6 +15,7 @@ import (
 // TANQueue is one entry of take-a-number's set-limits payload. Models nil means "limits only: keep what it serves".
 type TANQueue struct {
 	ID        string   `json:"id"`
+	Title     string   `json:"title,omitempty"`
 	Limit     int32    `json:"limit"`
 	Unlimited bool     `json:"unlimited,omitempty"`
 	Models    []string `json:"models,omitempty"`
@@ -46,7 +47,7 @@ func TANPlan(cat Catalog, existing map[string]TANQueue, keep []string) TANPayloa
 		}
 	}
 	for _, q := range cat.Queues {
-		p.Queues = append(p.Queues, TANQueue{ID: q.ID, Limit: q.Limit, Models: q.Models})
+		p.Queues = append(p.Queues, TANQueue{ID: q.ID, Title: q.Title, Limit: q.Limit, Models: q.Models})
 	}
 	return p
 }

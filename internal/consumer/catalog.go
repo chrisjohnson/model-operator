@@ -5,6 +5,7 @@ package consumer
 
 import (
 	"sort"
+	"strings"
 
 	v1alpha1 "github.com/chrisjohnson/model-operator/api/v1alpha1"
 )
@@ -29,9 +30,13 @@ func (m Model) Names() []string { return append([]string{m.PublicID}, m.Aliases.
 
 // Queue is one hardware's admission queue.
 type Queue struct {
-	ID     string
+	ID string
+	// Title is the display name: "<hardware> - <instance names> [<device>]", for example "mana-vault - default [R9700]".
+	Title  string
 	Limit  int32
 	Models []string // every name of every running model on the hardware
+
+	instances []string // the Model names (spec.name) on the hardware
 }
 
 // Catalog is everything consumers need.
@@ -44,7 +49,11 @@ type Catalog struct {
 // model on that node and gets a queue of its own all the same.
 func Build(hw []v1alpha1.Hardware, models []v1alpha1.Model) Catalog {
 	explicit := map[string]int32{}
+	device := map[string]string{}
 	for _, h := range hw {
+		if h.Spec.Device != nil && h.Spec.Device.Model != "" {
+			device[h.Name] = h.Spec.Device.Model
+		}
 		if h.Spec.Queue != nil && h.Spec.Queue.Limit != nil {
 			explicit[h.Name] = *h.Spec.Queue.Limit
 		}
@@ -71,12 +80,18 @@ func Build(hw []v1alpha1.Hardware, models []v1alpha1.Model) Catalog {
 		}
 		q.Limit += cm.Serving.MaxConcurrentSlots
 		q.Models = append(q.Models, cm.Names()...)
+		q.instances = append(q.instances, cm.Name)
 	}
 	for id, q := range queues {
 		if l, ok := explicit[id]; ok {
 			q.Limit = l
 		}
 		sort.Strings(q.Models)
+		sort.Strings(q.instances)
+		q.Title = id + " - " + strings.Join(q.instances, ", ")
+		if d := device[id]; d != "" {
+			q.Title += " [" + d + "]"
+		}
 		cat.Queues = append(cat.Queues, *q)
 	}
 	sort.Slice(cat.Queues, func(i, j int) bool { return cat.Queues[i].ID < cat.Queues[j].ID })
