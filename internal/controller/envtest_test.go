@@ -119,6 +119,12 @@ func TestCRDValidation(t *testing.T) {
 		{"unknown engine", func(m *v1alpha1.Model) { m.Spec.Runtime.Engine = "vllm" }, "engine"},
 		{"path traversal", func(m *v1alpha1.Model) { m.Spec.Artifacts[0].Source.HuggingFace.Path = "../x" }, "path"},
 		{"zero slots", func(m *v1alpha1.Model) { m.Spec.Serving.MaxConcurrentSlots = 0 }, "maxConcurrentSlots"},
+		{"info: dense and mixture-of-experts parameter counts", func(m *v1alpha1.Model) {
+			m.Spec.Info = &v1alpha1.ModelInfo{Name: "qwen4-35b-a3b", Parameters: "35B A3B", Quantization: "IQ4R-V4"}
+		}, ""},
+		{"info: dense count", func(m *v1alpha1.Model) { m.Spec.Info = &v1alpha1.ModelInfo{Parameters: "27B"} }, ""},
+		{"info: parameters in words", func(m *v1alpha1.Model) { m.Spec.Info = &v1alpha1.ModelInfo{Parameters: "35 billion"} }, "parameters"},
+		{"info: name with a space", func(m *v1alpha1.Model) { m.Spec.Info = &v1alpha1.ModelInfo{Name: "qwen 4"} }, "name"},
 		{"upper-case hardware", func(m *v1alpha1.Model) { m.Spec.Hardware = "Mana" }, "hardware"},
 	}
 	for i, c := range cases {

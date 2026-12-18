@@ -55,6 +55,11 @@ type ModelSpec struct {
 	// +kubebuilder:validation:MaxItems=8
 	Aliases []string `json:"aliases,omitempty"`
 
+	// Info describes the weights for people (shorthand name, parameter count, quantisation). Nothing is derived from it:
+	// it only shows in `kubectl get models`.
+	// +optional
+	Info *ModelInfo `json:"info,omitempty"`
+
 	// Serving is the contract harnesses care about. It is the single source of truth: the engine adapter derives the
 	// engine's own settings from it.
 	Serving ServingSpec `json:"serving"`
@@ -71,6 +76,24 @@ type ModelSpec struct {
 	// +listType=map
 	// +listMapKey=name
 	Artifacts []ArtifactSpec `json:"artifacts,omitempty"`
+}
+
+// ModelInfo is descriptive: what the weights are, in the words people use for them.
+type ModelInfo struct {
+	// Name is the shorthand name, for example qwen4-35b-a3b.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$`
+	Name string `json:"name,omitempty"`
+
+	// Parameters is the parameter count, with the active count for a mixture of experts: "27B", "35B A3B".
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]+(\.[0-9]+)?[MBT]( A[0-9]+(\.[0-9]+)?[MBT])?$`
+	Parameters string `json:"parameters,omitempty"`
+
+	// Quantization is the weight format as the publisher names it: "IQ4R-V4", "Q4_K_M", "bf16".
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]*$`
+	Quantization string `json:"quantization,omitempty"`
 }
 
 // ServingSpec is what callers can count on.
@@ -293,10 +316,24 @@ type ModelStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=mdl
 // +kubebuilder:printcolumn:name="Public",type=string,JSONPath=`.status.publicId`
-// +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.spec.state`
+// +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.spec.info.name`
+// +kubebuilder:printcolumn:name="Params",type=string,JSONPath=`.spec.info.parameters`
+// +kubebuilder:printcolumn:name="Quant",type=string,JSONPath=`.spec.info.quantization`
+// +kubebuilder:printcolumn:name="Context",type=integer,JSONPath=`.spec.serving.contextTokens`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Ready",type=boolean,JSONPath=`.status.ready`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="State",type=string,priority=1,JSONPath=`.spec.state`
+// +kubebuilder:printcolumn:name="Running Ctx",type=integer,priority=1,JSONPath=`.status.effective.contextTokens`
+// +kubebuilder:printcolumn:name="Slots",type=integer,priority=1,JSONPath=`.spec.serving.maxConcurrentSlots`
+// +kubebuilder:printcolumn:name="Max Out",type=integer,priority=1,JSONPath=`.spec.serving.maxOutputTokens`
+// +kubebuilder:printcolumn:name="Input",type=string,priority=1,JSONPath=`.spec.serving.modalities.input`
+// +kubebuilder:printcolumn:name="Reasoning",type=boolean,priority=1,JSONPath=`.spec.serving.capabilities.reasoning`
+// +kubebuilder:printcolumn:name="Tools",type=boolean,priority=1,JSONPath=`.spec.serving.capabilities.toolCalls`
+// +kubebuilder:printcolumn:name="Served As",type=string,priority=1,JSONPath=`.status.servedModelName`
+// +kubebuilder:printcolumn:name="Weights",type=string,priority=1,JSONPath=`.spec.artifacts[0].source.huggingFace.repo`
+// +kubebuilder:printcolumn:name="Engine",type=string,priority=1,JSONPath=`.spec.runtime.engine`
+// +kubebuilder:printcolumn:name="Image",type=string,priority=1,JSONPath=`.spec.runtime.image`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == self.spec.hardware + '-' + self.spec.name",message="metadata.name must be <spec.hardware>-<spec.name>"
 type Model struct {
 	metav1.TypeMeta   `json:",inline"`
