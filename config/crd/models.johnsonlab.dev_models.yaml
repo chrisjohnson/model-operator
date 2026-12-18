@@ -128,9 +128,11 @@ spec:
                             repository at a full commit.
                           properties:
                             path:
-                              description: Path of the file in the repository (also
-                                its name on the volume).
-                              pattern: ^[A-Za-z0-9._-]+$
+                              description: |-
+                                Path of the file in the repository (also its name on the volume). May contain "/" for a file in a subdirectory
+                                (the fetch Job mkdir -p's the parent and downloads from the same path), e.g. tokenizer/tokenizer.json. Each
+                                segment is [A-Za-z0-9._-]+; no leading/trailing slash, no empty segment, so ".." traversal is not expressible.
+                              pattern: ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$
                               type: string
                             repo:
                               pattern: ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$
@@ -193,21 +195,215 @@ spec:
               runtime:
                 description: Runtime says how the model is served.
                 properties:
+                  args:
+                    description: Args are the container's arguments. Placeholders
+                      are resolved as in Command.
+                    items:
+                      type: string
+                    type: array
+                  command:
+                    description: |-
+                      Command is the container's entrypoint. Empty keeps the image's own entrypoint. Placeholders ({{...}}) are resolved
+                      against the serving/artifact context (see DESIGN-generic-engine.md).
+                    items:
+                      type: string
+                    type: array
                   config:
                     description: |-
-                      Config is the engine's own configuration tree. The adapter overrides the keys that spec.serving decides
-                      (context length, concurrent slots), the model path and the listen address.
+                      Config is the engine's own configuration tree (radiance's one YAML file). DEPRECATED in favour of configFiles,
+                      which handles any number of files; kept for the staged migration. The adapter/renderer overrides the keys that
+                      spec.serving decides (context length, concurrent slots), the model path and the listen address.
                     x-kubernetes-preserve-unknown-fields: true
+                  configFiles:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      ConfigFiles are rendered into the ConfigMap mounted at /config, keyed by filename. Each value is a template:
+                      {{...}} placeholders (see ServingMap) are resolved by the renderer, so the serving-derived keys (context length,
+                      slots, the model path) can be written inline where the engine expects them. Radiance puts its one radiance.yaml
+                      here; halogen has none (it is env-driven).
+                    type: object
                   engine:
-                    description: Engine selects the adapter that turns this spec into
-                      the engine's own configuration.
+                    description: |-
+                      Engine selects a compiled adapter (radiance, fake). DEPRECATED: prefer the generic fields below (command, args,
+                      env, configFiles, servingMap). Kept optional during the staged migration; removed once every Model is generic.
                     enum:
                     - radiance
                     - fake
                     type: string
+                  env:
+                    description: |-
+                      Env is static environment for the engine container. Placeholders are resolved as in Command. The serving-derived
+                      variables (context, slots, max output) belong in servingMap.env, not here.
+                    items:
+                      description: EnvVar represents an environment variable present
+                        in a Container.
+                      properties:
+                        name:
+                          description: |-
+                            Name of the environment variable.
+                            May consist of any printable ASCII characters except '='.
+                          type: string
+                        value:
+                          description: |-
+                            Variable references $(VAR_NAME) are expanded
+                            using the previously defined environment variables in the container and
+                            any service environment variables. If a variable cannot be resolved,
+                            the reference in the input string will be unchanged. Double $$ are reduced
+                            to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
+                            "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
+                            Escaped references will never be expanded, regardless of whether the variable
+                            exists or not.
+                            Defaults to "".
+                          type: string
+                        valueFrom:
+                          description: Source for the environment variable's value.
+                            Cannot be used if value is not empty.
+                          properties:
+                            configMapKeyRef:
+                              description: Selects a key of a ConfigMap.
+                              properties:
+                                key:
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the ConfigMap or its
+                                    key must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            fieldRef:
+                              description: |-
+                                Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
+                                spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
+                              properties:
+                                apiVersion:
+                                  description: Version of the schema the FieldPath
+                                    is written in terms of, defaults to "v1".
+                                  type: string
+                                fieldPath:
+                                  description: Path of the field to select in the
+                                    specified API version.
+                                  type: string
+                              required:
+                              - fieldPath
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            fileKeyRef:
+                              description: |-
+                                FileKeyRef selects a key of the env file.
+                                Requires the EnvFiles feature gate to be enabled.
+                              properties:
+                                key:
+                                  description: |-
+                                    The key within the env file. An invalid key will prevent the pod from starting.
+                                    The keys defined within a source may consist of any printable ASCII characters except '='.
+                                    During Alpha stage of the EnvFiles feature gate, the key size is limited to 128 characters.
+                                  type: string
+                                optional:
+                                  default: false
+                                  description: |-
+                                    Specify whether the file or its key must be defined. If the file or key
+                                    does not exist, then the env var is not published.
+                                    If optional is set to true and the specified key does not exist,
+                                    the environment variable will not be set in the Pod's containers.
+
+                                    If optional is set to false and the specified key does not exist,
+                                    an error will be returned during Pod creation.
+                                  type: boolean
+                                path:
+                                  description: |-
+                                    The path within the volume from which to select the file.
+                                    Must be relative and may not contain the '..' path or start with '..'.
+                                  type: string
+                                volumeName:
+                                  description: The name of the volume mount containing
+                                    the env file.
+                                  type: string
+                              required:
+                              - key
+                              - path
+                              - volumeName
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            resourceFieldRef:
+                              description: |-
+                                Selects a resource of the container: only resources limits and requests
+                                (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
+                              properties:
+                                containerName:
+                                  description: 'Container name: required for volumes,
+                                    optional for env vars'
+                                  type: string
+                                divisor:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: Specifies the output format of the
+                                    exposed resources, defaults to "1"
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                resource:
+                                  description: 'Required: resource to select'
+                                  type: string
+                              required:
+                              - resource
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            secretKeyRef:
+                              description: Selects a key of a secret in the pod's
+                                namespace
+                              properties:
+                                key:
+                                  description: The key of the secret to select from.  Must
+                                    be a valid secret key.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the Secret or its key
+                                    must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                          type: object
+                      required:
+                      - name
+                      type: object
+                    type: array
+                  healthPath:
+                    description: HealthPath serves 200 when the engine can take requests.
+                      Defaults to /health.
+                    type: string
                   image:
                     description: Image is the engine image, pinned by digest.
                     minLength: 1
+                    type: string
+                  metricsPath:
+                    description: MetricsPath serves Prometheus text ("" if the engine
+                      has none). Defaults to /metrics.
                     type: string
                   modelArtifact:
                     description: ModelArtifact names the artifact that is the model
@@ -281,6 +477,22 @@ spec:
                     description: ServedModelName is the model id the engine answers
                       to. Defaults to <hardware>-<name>.
                     type: string
+                  servingMap:
+                    description: |-
+                      ServingMap maps spec.serving onto this engine's knobs, so the harness-facing contract stays the single source of
+                      truth while each engine spells it its own way. The same {{...}} placeholders are available inline in command,
+                      args, env and configFiles; servingMap.env is convenience for engines that take the serving values as flat env
+                      vars (halogen: HALOGEN_CTX <- contextTokens) rather than inside a config file. An unknown placeholder field is a
+                      reconcile error, not a silent default.
+                    properties:
+                      env:
+                        additionalProperties:
+                          type: string
+                        description: 'Env maps an environment variable name to a template
+                          for its value (halogen: HALOGEN_CTX -> "{{ .Serving.ContextTokens
+                          }}").'
+                        type: object
+                    type: object
                   startupTimeoutSeconds:
                     default: 900
                     description: StartupTimeoutSeconds is how long the engine may
@@ -289,7 +501,6 @@ spec:
                     minimum: 10
                     type: integer
                 required:
-                - engine
                 - image
                 type: object
               serving:

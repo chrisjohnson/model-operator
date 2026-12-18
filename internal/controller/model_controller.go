@@ -162,11 +162,20 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		depExists = false
 	}
 	if artifactsReady {
-		eng, err := engine.For(m.Spec.Runtime.Engine)
-		if err != nil {
-			return ctrl.Result{}, err
+		// engine is deprecated: a Model with no engine uses the generic data-driven renderer (runtime.command/args/
+		// env/configFiles + servingMap). A Model that still names an engine (radiance, fake) uses the compiled adapter
+		// during the staged migration; see DESIGN-generic-engine.md.
+		var out engine.Output
+		var err error
+		if m.Spec.Runtime.Engine == "" {
+			out, err = engine.Render(&m)
+		} else {
+			var eng engine.Engine
+			eng, err = engine.For(m.Spec.Runtime.Engine)
+			if err == nil {
+				out, err = eng.Render(&m)
+			}
 		}
-		out, err := eng.Render(&m)
 		if err != nil {
 			setCond(st, v1alpha1.ConditionWorkloadReady, metav1.ConditionFalse, "RenderFailed", err.Error(), m.Generation)
 			st.Phase, st.Ready = v1alpha1.PhaseDegraded, false
