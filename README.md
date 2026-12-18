@@ -46,7 +46,7 @@ with unread data crashes the take-a-number daemon (take-a-number PR 9 fixes the 
    files). Until then a running server keeps its old files and config; its status stays `Ready`.
 5. When the server runs on the new set, a prune Job deletes files no target lists, and stale ConfigMaps/Jobs are removed.
 6. `status` carries what consumers need: `publicId`, `servedModelName`, `endpoint`, `ready`, `effective`, per-artifact state.
-7. `spec.info` (`name`, `parameters`, `quantization`) is descriptive only: nothing is derived from it. `kubectl get models` shows it next to the context length (`Model`, `Params`, `Quant`, `Context`); `-o wide` adds state, the context the running pod has (`Running Ctx`), slots, max output, input modalities, reasoning and tool calls, the name it is served as, the weights repository, engine and image.
+7. `spec.info` (`name`, `parameters`, `quantization`) is descriptive only: nothing is derived from it. `kubectl get models` shows it next to the context length (`Model`, `Params`, `Quant`, `Context`); `-o wide` adds state, the context the running pod has (`Running Ctx`), slots, max output, input modalities, the weights repository and the engine.
 
 ## Develop
 
