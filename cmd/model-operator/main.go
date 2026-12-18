@@ -279,11 +279,19 @@ func runRenderWorkload(args []string) error {
 	if err := yaml.UnmarshalStrict(raw, &m); err != nil {
 		return err
 	}
-	eng, err := engine.For(m.Spec.Runtime.Engine)
-	if err != nil {
-		return err
+	// Mirror the controller: a Model with no engine uses the generic data-driven renderer; one that names an
+	// engine (radiance, fake) uses the compiled adapter. Without this, render-workload could not preview a
+	// generic Model (engine.For("") is "unknown engine").
+	var out engine.Output
+	if m.Spec.Runtime.Engine == "" {
+		out, err = engine.Render(&m)
+	} else {
+		var eng engine.Engine
+		eng, err = engine.For(m.Spec.Runtime.Engine)
+		if err == nil {
+			out, err = eng.Render(&m)
+		}
 	}
-	out, err := eng.Render(&m)
 	if err != nil {
 		return err
 	}
