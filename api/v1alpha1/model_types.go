@@ -328,12 +328,8 @@ type ModelStatus struct {
 // +kubebuilder:printcolumn:name="Slots",type=integer,priority=1,JSONPath=`.spec.serving.maxConcurrentSlots`
 // +kubebuilder:printcolumn:name="Max Out",type=integer,priority=1,JSONPath=`.spec.serving.maxOutputTokens`
 // +kubebuilder:printcolumn:name="Input",type=string,priority=1,JSONPath=`.spec.serving.modalities.input`
-// +kubebuilder:printcolumn:name="Reasoning",type=boolean,priority=1,JSONPath=`.spec.serving.capabilities.reasoning`
-// +kubebuilder:printcolumn:name="Tools",type=boolean,priority=1,JSONPath=`.spec.serving.capabilities.toolCalls`
-// +kubebuilder:printcolumn:name="Served As",type=string,priority=1,JSONPath=`.status.servedModelName`
 // +kubebuilder:printcolumn:name="Weights",type=string,priority=1,JSONPath=`.spec.artifacts[0].source.huggingFace.repo`
 // +kubebuilder:printcolumn:name="Engine",type=string,priority=1,JSONPath=`.spec.runtime.engine`
-// +kubebuilder:printcolumn:name="Image",type=string,priority=1,JSONPath=`.spec.runtime.image`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == self.spec.hardware + '-' + self.spec.name",message="metadata.name must be <spec.hardware>-<spec.name>"
 type Model struct {
 	metav1.TypeMeta   `json:",inline"`

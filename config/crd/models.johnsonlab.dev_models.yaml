@@ -61,28 +61,12 @@ spec:
       name: Input
       priority: 1
       type: string
-    - jsonPath: .spec.serving.capabilities.reasoning
-      name: Reasoning
-      priority: 1
-      type: boolean
-    - jsonPath: .spec.serving.capabilities.toolCalls
-      name: Tools
-      priority: 1
-      type: boolean
-    - jsonPath: .status.servedModelName
-      name: Served As
-      priority: 1
-      type: string
     - jsonPath: .spec.artifacts[0].source.huggingFace.repo
       name: Weights
       priority: 1
       type: string
     - jsonPath: .spec.runtime.engine
       name: Engine
-      priority: 1
-      type: string
-    - jsonPath: .spec.runtime.image
-      name: Image
       priority: 1
       type: string
     name: v1alpha1
