@@ -128,9 +128,11 @@ spec:
                             repository at a full commit.
                           properties:
                             path:
-                              description: Path of the file in the repository (also
-                                its name on the volume).
-                              pattern: ^[A-Za-z0-9._-]+$
+                              description: |-
+                                Path of the file in the repository (also its name on the volume). May contain "/" for a file in a subdirectory
+                                (the fetch Job mkdir -p's the parent and downloads from the same path), e.g. tokenizer/tokenizer.json. Each
+                                segment is [A-Za-z0-9._-]+; no leading/trailing slash, no empty segment, so ".." traversal is not expressible.
+                              pattern: ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$
                               type: string
                             repo:
                               pattern: ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$

@@ -276,8 +276,10 @@ type HuggingFaceSource struct {
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{40}$`
 	Revision string `json:"revision"`
 
-	// Path of the file in the repository (also its name on the volume).
-	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._-]+$`
+	// Path of the file in the repository (also its name on the volume). May contain "/" for a file in a subdirectory
+	// (the fetch Job mkdir -p's the parent and downloads from the same path), e.g. tokenizer/tokenizer.json. Each
+	// segment is [A-Za-z0-9._-]+; no leading/trailing slash, no empty segment, so ".." traversal is not expressible.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`
 	Path string `json:"path"`
 }
 
