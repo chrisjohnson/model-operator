@@ -137,11 +137,15 @@ type Capabilities struct {
 	ToolCalls bool `json:"toolCalls,omitempty"`
 }
 
-// RuntimeSpec describes the serving process.
+// RuntimeSpec describes the serving process. The engine is data, not code: image + command + args + env + config files
+// + a servingMap that maps spec.serving onto the engine's own knob names. One generic renderer turns this into the
+// container's launch spec; adding or changing an engine is a CR edit, never a Go change. See DESIGN-generic-engine.md.
 type RuntimeSpec struct {
-	// Engine selects the adapter that turns this spec into the engine's own configuration.
+	// Engine selects a compiled adapter (radiance, fake). DEPRECATED: prefer the generic fields below (command, args,
+	// env, configFiles, servingMap). Kept optional during the staged migration; removed once every Model is generic.
+	// +optional
 	// +kubebuilder:validation:Enum=radiance;fake
-	Engine string `json:"engine"`
+	Engine string `json:"engine,omitempty"`
 
 	// Image is the engine image, pinned by digest.
 	// +kubebuilder:validation:MinLength=1
@@ -155,12 +159,46 @@ type RuntimeSpec struct {
 	// +optional
 	ModelArtifact string `json:"modelArtifact,omitempty"`
 
-	// Config is the engine's own configuration tree. The adapter overrides the keys that spec.serving decides
-	// (context length, concurrent slots), the model path and the listen address.
+	// Config is the engine's own configuration tree (radiance's one YAML file). DEPRECATED in favour of configFiles,
+	// which handles any number of files; kept for the staged migration. The adapter/renderer overrides the keys that
+	// spec.serving decides (context length, concurrent slots), the model path and the listen address.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +kubebuilder:validation:Schemaless
 	Config *apiextensionsv1.JSON `json:"config,omitempty"`
+
+	// Command is the container's entrypoint. Empty keeps the image's own entrypoint. Placeholders ({{...}}) are resolved
+	// against the serving/artifact context (see DESIGN-generic-engine.md).
+	// +optional
+	Command []string `json:"command,omitempty"`
+
+	// Args are the container's arguments. Placeholders are resolved as in Command.
+	// +optional
+	Args []string `json:"args,omitempty"`
+
+	// Env is static environment for the engine container. Placeholders are resolved as in Command. The serving-derived
+	// variables (context, slots, max output) belong in servingMap.env, not here.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// ConfigFiles are rendered into the ConfigMap mounted at /config, keyed by filename. Each value is a template;
+	// servingMap.config substitutes the serving-derived keys into the named file after rendering.
+	// +optional
+	ConfigFiles map[string]string `json:"configFiles,omitempty"`
+
+	// ServingMap maps spec.serving onto this engine's own knob names, so the harness-facing contract stays the single
+	// source of truth while each engine spells it its own way. Env values and config-file paths are Go templates over
+	// the serving/artifact context; an unknown field is a reconcile error, not a silent default.
+	// +optional
+	ServingMap *ServingMap `json:"servingMap,omitempty"`
+
+	// HealthPath serves 200 when the engine can take requests. Defaults to /health.
+	// +optional
+	HealthPath string `json:"healthPath,omitempty"`
+
+	// MetricsPath serves Prometheus text ("" if the engine has none). Defaults to /metrics.
+	// +optional
+	MetricsPath string `json:"metricsPath,omitempty"`
 
 	// Resources of the engine container. The hardware's device resource is added to limits for you.
 	// +optional
@@ -175,6 +213,19 @@ type RuntimeSpec struct {
 	// +kubebuilder:default=900
 	// +kubebuilder:validation:Minimum=10
 	StartupTimeoutSeconds int32 `json:"startupTimeoutSeconds,omitempty"`
+}
+
+// ServingMap maps spec.serving onto an engine's knobs. Env and config are Go templates over the context:
+// .Serving.ContextTokens, .Serving.MaxOutputTokens, .Serving.MaxConcurrentSlots, .Port, .ModelFile, .ServedName.
+type ServingMap struct {
+	// Env maps an environment variable name to a template for its value (halogen: HALOGEN_CTX -> "{{ .Serving.ContextTokens }}").
+	// +optional
+	Env map[string]string `json:"env,omitempty"`
+
+	// Config maps a config file (a key of runtime.configFiles) to dotted YAML paths whose values are templates
+	// (radiance: "radiance.yaml" -> {"models.qwen4-35b-a3b.max-model-len": "{{ .Serving.ContextTokens }}"}).
+	// +optional
+	Config map[string]map[string]string `json:"config,omitempty"`
 }
 
 // StorageSpec chooses the volume. Exactly one of existingClaim, or class and size.
