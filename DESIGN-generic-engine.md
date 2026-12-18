@@ -57,7 +57,8 @@ spec:
     command: ["/usr/local/bin/entrypoint.sh", "all"]
     args: []
 
-    # NEW: env the engine needs. Static values; the serving-derived ones come from servingMap below.
+    # NEW: env the engine needs. Static values; the serving-derived ones can use {{...}} placeholders inline,
+    # or be set via servingMap.env below (convenience for flat-env engines).
     env:
       HALOGEN_BIND: "0.0.0.0"
       HALOGEN_API_PORT: "8080"          # must equal the operator's fixed Port (network policy + Service rely on it)
@@ -71,30 +72,32 @@ spec:
       HALOGEN_TOKENIZER: /models/tokenizer
 
     # CHANGED: config is now an arbitrary set of files rendered into the ConfigMap (was: one YAML tree for radiance).
-    # Keyed by filename. Radiance puts its one radiance.yaml here; halogen has none.
+    # Keyed by filename. Each value is a template: {{...}} placeholders are resolved by the renderer, so the
+    # serving-derived keys (context length, slots, the model path) are written inline where the engine expects them.
+    # Radiance puts its one radiance.yaml here; halogen has none (env-driven).
     configFiles:
       radiance.yaml: |
-        server: {host: 0.0.0.0, port: 8080}
-        memory: {gpu-headroom-mib: 768, host-headroom-mib: 2048}
+        server:
+          host: 0.0.0.0
+          port: {{ .Port }}
+        memory:
+          gpu-headroom-mib: 768
+          host-headroom-mib: 2048
         models:
-          qwen4-35b-a3b: {tp: 1, ...}
+          qwen4-35b-a3b:
+            model: {{ .ModelFile }}
+            tp: 1
+            max-model-len: {{ .Serving.ContextTokens }}
+            max-num-seqs: {{ .Serving.MaxConcurrentSlots }}
+            ...
 
-    # NEW: how spec.serving maps onto this engine's knobs. The controller substitutes these into the launch spec.
-    # Each value is a string with {{...}} placeholders resolved from serving + the artifact paths.
+    # NEW: convenience for engines that take the serving values as flat env vars. The same {{...}} placeholders work
+    # inline in command/args/env/configFiles; this is just the ergonomic form for halogen-style env config.
     servingMap:
-      # env vars (halogen): name -> template
       env:
         HALOGEN_CTX: "{{ .Serving.ContextTokens }}"
         HALOGEN_KV_SLOTS: "{{ .Serving.MaxConcurrentSlots }}"
         HALOGEN_MAX_TOK: "{{ .Serving.MaxOutputTokens }}"
-      # config files (radiance): a YAML path -> template, applied into configFiles after rendering
-      # (radiance's nesting is the one genuinely engine-shaped thing; see "radiance compatibility" below)
-      config:
-        radiance.yaml:
-          server.port: "{{ .Port }}"
-          models.qwen4-35b-a3b.model: "{{ .ModelFile }}"
-          models.qwen4-35b-a3b.max-model-len: "{{ .Serving.ContextTokens }}"
-          models.qwen4-35b-a3b.max-num-seqs: "{{ .Serving.MaxConcurrentSlots }}"
 
     # NEW: probe paths (were hardcoded per adapter). Default /health and /metrics.
     healthPath: /health
@@ -105,14 +108,17 @@ spec:
 
 ### placeholders
 
-`{{...}}` is resolved by the controller against a small context:
+`{{...}}` is resolved by the controller against a small context, **inline in `command`, `args`, `env` values and
+`configFiles`** (and in `servingMap.env`):
 
 - `.Serving.ContextTokens`, `.Serving.MaxOutputTokens`, `.Serving.MaxConcurrentSlots` — from `spec.serving`.
 - `.Port` — the operator's fixed engine port (8080).
 - `.ModelFile` — the in-container path of the main artifact (`.ModelArtifact` or the first), i.e. `/models/<file>`.
 - `.ServedName` — `spec.runtime.servedModelName` or `<hardware>-<name>`.
 
-Substitution happens in `env` values, `args`, and (for `servingMap.config`) into the rendered config files. A template
+This is why there is no separate "servingMap.config" dotted-path mechanism: radiance's config keys contain dots
+(`models.qwen4-35b-a3b.max-model-len`), so a dotted-path address is ambiguous. Inline placeholders put the serving
+value exactly where the engine expects it, in the file's own structure, with no path syntax to get wrong. A template
 that references an unknown field is a reconcile error (loud, not silent), same discipline as the radiance adapter's
 "refuse to start" `ngram-placement: ram`.
 

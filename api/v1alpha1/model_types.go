@@ -181,14 +181,18 @@ type RuntimeSpec struct {
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
 
-	// ConfigFiles are rendered into the ConfigMap mounted at /config, keyed by filename. Each value is a template;
-	// servingMap.config substitutes the serving-derived keys into the named file after rendering.
+	// ConfigFiles are rendered into the ConfigMap mounted at /config, keyed by filename. Each value is a template:
+	// {{...}} placeholders (see ServingMap) are resolved by the renderer, so the serving-derived keys (context length,
+	// slots, the model path) can be written inline where the engine expects them. Radiance puts its one radiance.yaml
+	// here; halogen has none (it is env-driven).
 	// +optional
 	ConfigFiles map[string]string `json:"configFiles,omitempty"`
 
-	// ServingMap maps spec.serving onto this engine's own knob names, so the harness-facing contract stays the single
-	// source of truth while each engine spells it its own way. Env values and config-file paths are Go templates over
-	// the serving/artifact context; an unknown field is a reconcile error, not a silent default.
+	// ServingMap maps spec.serving onto this engine's knobs, so the harness-facing contract stays the single source of
+	// truth while each engine spells it its own way. The same {{...}} placeholders are available inline in command,
+	// args, env and configFiles; servingMap.env is convenience for engines that take the serving values as flat env
+	// vars (halogen: HALOGEN_CTX <- contextTokens) rather than inside a config file. An unknown placeholder field is a
+	// reconcile error, not a silent default.
 	// +optional
 	ServingMap *ServingMap `json:"servingMap,omitempty"`
 
@@ -215,17 +219,14 @@ type RuntimeSpec struct {
 	StartupTimeoutSeconds int32 `json:"startupTimeoutSeconds,omitempty"`
 }
 
-// ServingMap maps spec.serving onto an engine's knobs. Env and config are Go templates over the context:
+// ServingMap maps spec.serving onto an engine's knobs. The values are Go templates over the context:
 // .Serving.ContextTokens, .Serving.MaxOutputTokens, .Serving.MaxConcurrentSlots, .Port, .ModelFile, .ServedName.
+// The same placeholders work inline in runtime.command, runtime.args, runtime.env and runtime.configFiles; this map
+// is the flat-env convenience (halogen sets HALOGEN_CTX etc. here instead of in a config file).
 type ServingMap struct {
 	// Env maps an environment variable name to a template for its value (halogen: HALOGEN_CTX -> "{{ .Serving.ContextTokens }}").
 	// +optional
 	Env map[string]string `json:"env,omitempty"`
-
-	// Config maps a config file (a key of runtime.configFiles) to dotted YAML paths whose values are templates
-	// (radiance: "radiance.yaml" -> {"models.qwen4-35b-a3b.max-model-len": "{{ .Serving.ContextTokens }}"}).
-	// +optional
-	Config map[string]map[string]string `json:"config,omitempty"`
 }
 
 // StorageSpec chooses the volume. Exactly one of existingClaim, or class and size.

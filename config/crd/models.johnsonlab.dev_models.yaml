@@ -216,8 +216,10 @@ spec:
                     additionalProperties:
                       type: string
                     description: |-
-                      ConfigFiles are rendered into the ConfigMap mounted at /config, keyed by filename. Each value is a template;
-                      servingMap.config substitutes the serving-derived keys into the named file after rendering.
+                      ConfigFiles are rendered into the ConfigMap mounted at /config, keyed by filename. Each value is a template:
+                      {{...}} placeholders (see ServingMap) are resolved by the renderer, so the serving-derived keys (context length,
+                      slots, the model path) can be written inline where the engine expects them. Radiance puts its one radiance.yaml
+                      here; halogen has none (it is env-driven).
                     type: object
                   engine:
                     description: |-
@@ -475,19 +477,12 @@ spec:
                     type: string
                   servingMap:
                     description: |-
-                      ServingMap maps spec.serving onto this engine's own knob names, so the harness-facing contract stays the single
-                      source of truth while each engine spells it its own way. Env values and config-file paths are Go templates over
-                      the serving/artifact context; an unknown field is a reconcile error, not a silent default.
+                      ServingMap maps spec.serving onto this engine's knobs, so the harness-facing contract stays the single source of
+                      truth while each engine spells it its own way. The same {{...}} placeholders are available inline in command,
+                      args, env and configFiles; servingMap.env is convenience for engines that take the serving values as flat env
+                      vars (halogen: HALOGEN_CTX <- contextTokens) rather than inside a config file. An unknown placeholder field is a
+                      reconcile error, not a silent default.
                     properties:
-                      config:
-                        additionalProperties:
-                          additionalProperties:
-                            type: string
-                          type: object
-                        description: |-
-                          Config maps a config file (a key of runtime.configFiles) to dotted YAML paths whose values are templates
-                          (radiance: "radiance.yaml" -> {"models.qwen4-35b-a3b.max-model-len": "{{ .Serving.ContextTokens }}"}).
-                        type: object
                       env:
                         additionalProperties:
                           type: string
