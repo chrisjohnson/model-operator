@@ -20,9 +20,18 @@ spec:
     - jsonPath: .status.publicId
       name: Public
       type: string
-    - jsonPath: .spec.state
-      name: State
+    - jsonPath: .spec.info.name
+      name: Model
       type: string
+    - jsonPath: .spec.info.parameters
+      name: Params
+      type: string
+    - jsonPath: .spec.info.quantization
+      name: Quant
+      type: string
+    - jsonPath: .spec.serving.contextTokens
+      name: Context
+      type: integer
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -32,6 +41,50 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - jsonPath: .spec.state
+      name: State
+      priority: 1
+      type: string
+    - jsonPath: .status.effective.contextTokens
+      name: Running Ctx
+      priority: 1
+      type: integer
+    - jsonPath: .spec.serving.maxConcurrentSlots
+      name: Slots
+      priority: 1
+      type: integer
+    - jsonPath: .spec.serving.maxOutputTokens
+      name: Max Out
+      priority: 1
+      type: integer
+    - jsonPath: .spec.serving.modalities.input
+      name: Input
+      priority: 1
+      type: string
+    - jsonPath: .spec.serving.capabilities.reasoning
+      name: Reasoning
+      priority: 1
+      type: boolean
+    - jsonPath: .spec.serving.capabilities.toolCalls
+      name: Tools
+      priority: 1
+      type: boolean
+    - jsonPath: .status.servedModelName
+      name: Served As
+      priority: 1
+      type: string
+    - jsonPath: .spec.artifacts[0].source.huggingFace.repo
+      name: Weights
+      priority: 1
+      type: string
+    - jsonPath: .spec.runtime.engine
+      name: Engine
+      priority: 1
+      type: string
+    - jsonPath: .spec.runtime.image
+      name: Image
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -128,6 +181,26 @@ spec:
                   for a CPU-only model.
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
+              info:
+                description: |-
+                  Info describes the weights for people (shorthand name, parameter count, quantisation). Nothing is derived from it:
+                  it only shows in `kubectl get models`.
+                properties:
+                  name:
+                    description: Name is the shorthand name, for example qwen4-35b-a3b.
+                    pattern: ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$
+                    type: string
+                  parameters:
+                    description: 'Parameters is the parameter count, with the active
+                      count for a mixture of experts: "27B", "35B A3B".'
+                    pattern: ^[0-9]+(\.[0-9]+)?[MBT]( A[0-9]+(\.[0-9]+)?[MBT])?$
+                    type: string
+                  quantization:
+                    description: 'Quantization is the weight format as the publisher
+                      names it: "IQ4R-V4", "Q4_K_M", "bf16".'
+                    pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
+                    type: string
+                type: object
               name:
                 description: Name is this model's name on the hardware ("default"
                   today). The public id is <hardware>/<name>.
