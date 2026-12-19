@@ -56,7 +56,7 @@ func TestDshReplacesOnlyTheMarkedBlocks(t *testing.T) {
 	}
 	got := string(raw)
 	for _, want := range []string{
-		"# header kept\n", "      mana-vault:\n        displayName: mana-vault\n        apiKeyEnv: KEY\n        api: openai-completions\n        baseURL: \"https://models.example/v1\"\n",
+		"# header kept\n", "      mana-vault:\n        displayName: mana-vault\n        apiKeyEnv: KEY\n        api: openai-completions\n        baseURL: https://models.example/v1\n",
 		"          x-tan-client: web\n", "        streamIdleTimeoutMs: 900000\n", "          - id: mana-vault/default\n", "            contextWindow: 524288\n", "            maxTokens: 32768\n",
 		"            input: [ text, image ]\n", "            reasoningEfforts: false\n",
 		"      - name: mana-vault\n        tier: local\n", "      - name: cloud\n", "      planner: {provider: mana-vault, model: mana-vault/default}\n",
@@ -89,7 +89,7 @@ func TestDshRefusesABrokenTemplate(t *testing.T) {
 }
 
 func TestYamlStr(t *testing.T) {
-	for in, want := range map[string]string{"mana-vault/default": "mana-vault/default", "local-ai-machine (apu)": `"local-ai-machine (apu)"`, `a"b`: `"a\"b"`} {
+	for in, want := range map[string]string{"mana-vault/default": "mana-vault/default", "https://models.k/v1": "https://models.k/v1", "local-ai-machine (apu)": `"local-ai-machine (apu)"`, `a"b`: `"a\"b"`} {
 		if got := yamlStr(in); got != want {
 			t.Errorf("yamlStr(%q) = %s, want %s", in, got, want)
 		}

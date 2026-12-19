@@ -148,7 +148,7 @@ func dshBlocks(cat Catalog, o DshOptions) map[string][]string {
 
 // yamlStr quotes a scalar only when it needs it (a model id has a slash, a provider may have spaces and parentheses).
 func yamlStr(s string) string {
-	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./", r)) }) < 0 {
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./:", r)) }) < 0 {
 		return s
 	}
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
