@@ -50,10 +50,12 @@ func main() {
 		err = runLiteLLMSync(args)
 	case "render-opencode":
 		err = runRenderOpenCode(args)
+	case "render-dsh":
+		err = runRenderDsh(os.Args[2:])
 	case "render-workload":
 		err = runRenderWorkload(args)
 	default:
-		err = fmt.Errorf("unknown command %q (manager, fake-engine, tan-sync, litellm-sync, render-opencode, render-workload)", cmd)
+		err = fmt.Errorf("unknown command %q (manager, fake-engine, tan-sync, litellm-sync, render-opencode, render-dsh, render-workload)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "model-operator:", err)
@@ -218,6 +220,80 @@ func runRenderOpenCode(args []string) error {
 			return err
 		}
 		return consumer.Watch(ctrl.SetupSignalHandler(), "render-opencode", *namespace, *resync, *metrics, apply)
+	}
+	in := os.Stdin
+	if *input != "-" {
+		f, err := os.Open(*input)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+	cat, err := consumer.FromList(in)
+	if err != nil {
+		return err
+	}
+	raw, err := render(cat)
+	if err != nil {
+		return err
+	}
+	if *output == "-" {
+		_, err = os.Stdout.Write(raw)
+		return err
+	}
+	_, err = writeFileIfChanged(*output, raw)
+	return err
+}
+
+// runRenderDsh renders dsh's settings file (cordis.patch.yml) from a template whose catalog-derived blocks sit between `# >>> render-dsh <block>` markers
+// (internal/consumer/dsh.go). Like render-opencode it reads `kubectl get hardware,models -n models -o json` on stdin (or --input), or with --watch
+// follows the cluster and rewrites --output on every change; the template is re-read on every pass.
+func runRenderDsh(args []string) error {
+	fs := flag.NewFlagSet("render-dsh", flag.ContinueOnError)
+	input := fs.String("input", "-", "kubectl JSON (- for stdin)")
+	output := fs.String("output", "-", "file to write (- for stdout); written atomically")
+	template := fs.String("template", "", "the settings file with render-dsh marker blocks (required)")
+	baseURL := fs.String("base-url", "https://models.k.johnsonlab.dev/v1", "the queue-gated OpenAI-compatible endpoint")
+	keyEnv := fs.String("api-key-env", "LOCAL_AI_MACHINE_API_KEY", "environment variable that holds the key")
+	tanClient := fs.String("tan-client", "web", "the x-tan-client header: dsh's self-identity at the take-a-number proxy")
+	watch := fs.Bool("watch", false, "keep running: re-render into --output whenever a Hardware or Model changes and every --resync (reads the API; needs --output)")
+	namespace := fs.String("namespace", "models", "namespace of the Hardware and Model objects (--watch)")
+	resync := fs.Duration("resync", 60*time.Second, "re-render this often (--watch)")
+	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address (--watch)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *template == "" {
+		return fmt.Errorf("--template is required")
+	}
+	render := func(cat consumer.Catalog) ([]byte, error) {
+		if len(cat.Models) == 0 {
+			return nil, fmt.Errorf("no models in the input: refusing to write an empty config")
+		}
+		tpl, err := os.ReadFile(*template)
+		if err != nil {
+			return nil, err
+		}
+		return consumer.Dsh(cat, tpl, consumer.DshOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv, TanClient: *tanClient})
+	}
+	if *watch {
+		if *output == "-" {
+			return fmt.Errorf("--watch needs --output")
+		}
+		ctrl.SetLogger(zap.New())
+		apply := func(ctx context.Context, cat consumer.Catalog) error {
+			raw, err := render(cat)
+			if err != nil {
+				return err
+			}
+			changed, err := writeFileIfChanged(*output, raw)
+			if changed {
+				ctrl.Log.Info("dsh config written", "path", *output, "bytes", len(raw))
+			}
+			return err
+		}
+		return consumer.Watch(ctrl.SetupSignalHandler(), "render-dsh", *namespace, *resync, *metrics, apply)
 	}
 	in := os.Stdin
 	if *input != "-" {
