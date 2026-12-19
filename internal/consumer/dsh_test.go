@@ -1,6 +1,8 @@
 package consumer
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -70,8 +72,14 @@ func TestDshReplacesOnlyTheMarkedBlocks(t *testing.T) {
 	if strings.Contains(got, "stale") || strings.Contains(got, "gilded-lotus") {
 		t.Errorf("stale content, or a stopped model's hardware, survived:\n%s", got)
 	}
-	if again, _ := Dsh(dshCatalog(), raw, DshOptions{BaseURL: "https://models.example/v1", APIKeyEnv: "KEY"}); string(again) != got {
-		t.Errorf("rendering its own output must change nothing (the markers stay)")
+	// rendering its own output changes nothing but the hash line (the markers stay)
+	again, _ := Dsh(dshCatalog(), raw, DshOptions{BaseURL: "https://models.example/v1", APIKeyEnv: "KEY"})
+	if _, rest, _ := strings.Cut(string(again), "\n"); !strings.HasSuffix(got, rest) || strings.Count(string(again), DshHashPrefix) != 1 {
+		t.Errorf("rendering its own output must change nothing but the hash line:\n%s", again)
+	}
+	sum := sha256.Sum256([]byte(dshTemplate))
+	if !strings.HasPrefix(got, DshHashPrefix+hex.EncodeToString(sum[:])+"\n") {
+		t.Errorf("first line must carry the template's sha256: %q", got[:100])
 	}
 }
 

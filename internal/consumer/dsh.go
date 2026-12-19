@@ -2,10 +2,15 @@ package consumer
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
 )
+
+// DshHashPrefix starts the first line of a render: "# render-dsh: template sha256 <hex>".
+const DshHashPrefix = "# render-dsh: template sha256 "
 
 // DshOptions say how the DeepSeek Harness (dsh) reaches the gateway.
 type DshOptions struct {
@@ -44,12 +49,16 @@ func Dsh(cat Catalog, template []byte, o DshOptions) ([]byte, error) {
 	}
 	blocks := dshBlocks(cat, o)
 	var out bytes.Buffer
+	// First line: the hash of the template this was rendered from, so a reader can tell a render of an older template from one of the current template.
+	sum := sha256.Sum256(template)
+	out.WriteString(DshHashPrefix + hex.EncodeToString(sum[:]) + "\n")
 	open := ""
 	indent := ""
 	seen := map[string]bool{}
 	for _, line := range strings.SplitAfter(string(template), "\n") {
 		t := strings.TrimSpace(line)
 		switch {
+		case open == "" && strings.HasPrefix(t, DshHashPrefix): // the hash line of an earlier render, when a render is used as a template: replaced by the new one
 		case open == "" && strings.HasPrefix(t, "# >>> render-dsh "):
 			open = strings.TrimSpace(strings.TrimPrefix(t, "# >>> render-dsh "))
 			gen, ok := blocks[open]
