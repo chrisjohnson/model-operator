@@ -1,0 +1,155 @@
+package consumer
+
+import (
+	"bytes"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// DshOptions say how the DeepSeek Harness (dsh) reaches the gateway.
+type DshOptions struct {
+	// BaseURL is the OpenAI-compatible endpoint callers use (the queue-gated gateway, never a model pod).
+	BaseURL string
+	// APIKeyEnv is the environment variable that holds the key.
+	APIKeyEnv string
+	// TanClient is the x-tan-client header value: dsh's self-identity at the take-a-number proxy (its instance name).
+	TanClient string
+	// StreamIdleTimeoutMs is how long dsh waits on a silent stream (a request queued behind a long generation needs the headroom).
+	StreamIdleTimeoutMs int
+}
+
+// Dsh renders dsh's settings file from the catalog. dsh keeps every setting as a row in one YAML file (cordis.patch.yml) with `!!js` tags and long
+// comments that a YAML round trip would lose, so the file is a template: everything outside the marker pairs is copied as it is, and each pair
+//
+//	# >>> render-dsh <block>
+//	...whatever is here is replaced...
+//	# <<< render-dsh <block>
+//
+// is replaced by the block generated from the catalog, indented like its opening marker. A marker pair with static content in the file is its own
+// fallback: the file stays a valid dsh config when this renderer has not run. Blocks:
+//
+//	providers        llm-pi-ai providers: one per hardware with a running model (provider id = hardware, model id = the public id LiteLLM serves)
+//	kanban-providers kanban.providers list items: {name: <hardware>, tier: local}
+//	queues           take-a-number queues list items: {provider: <hardware>, queue: <queue id>}
+//	allowed-models   subagent-model-selection-settings.allowedModels list items
+//
+// Which model plays which role (kanban.roles, model-switch routes, the default model) is a choice, not a catalog fact: it stays in the template.
+func Dsh(cat Catalog, template []byte, o DshOptions) ([]byte, error) {
+	if o.StreamIdleTimeoutMs == 0 {
+		o.StreamIdleTimeoutMs = 900000
+	}
+	if o.TanClient == "" {
+		o.TanClient = "web"
+	}
+	blocks := dshBlocks(cat, o)
+	var out bytes.Buffer
+	open := ""
+	indent := ""
+	seen := map[string]bool{}
+	for _, line := range strings.SplitAfter(string(template), "\n") {
+		t := strings.TrimSpace(line)
+		switch {
+		case open == "" && strings.HasPrefix(t, "# >>> render-dsh "):
+			open = strings.TrimSpace(strings.TrimPrefix(t, "# >>> render-dsh "))
+			gen, ok := blocks[open]
+			if !ok {
+				return nil, fmt.Errorf("unknown render-dsh block %q", open)
+			}
+			if seen[open] {
+				return nil, fmt.Errorf("render-dsh block %q appears twice", open)
+			}
+			seen[open] = true
+			indent = line[:len(line)-len(strings.TrimLeft(line, " "))]
+			out.WriteString(line)
+			for _, g := range gen {
+				if g == "" {
+					out.WriteString("\n")
+				} else {
+					out.WriteString(indent + g + "\n")
+				}
+			}
+		case open != "" && strings.HasPrefix(t, "# <<< render-dsh "):
+			if name := strings.TrimSpace(strings.TrimPrefix(t, "# <<< render-dsh ")); name != open {
+				return nil, fmt.Errorf("render-dsh block %q is closed by %q", open, name)
+			}
+			open = ""
+			out.WriteString(line)
+		case open != "":
+			// the old content of the block: dropped
+		default:
+			out.WriteString(line)
+		}
+	}
+	if open != "" {
+		return nil, fmt.Errorf("render-dsh block %q is never closed", open)
+	}
+	for name := range blocks {
+		if !seen[name] {
+			return nil, fmt.Errorf("the template has no render-dsh block %q", name)
+		}
+	}
+	return out.Bytes(), nil
+}
+
+// dshBlocks are the generated lines of each block, relative to the marker's indentation.
+func dshBlocks(cat Catalog, o DshOptions) map[string][]string {
+	byHW := map[string][]Model{}
+	for _, m := range cat.Models {
+		if m.Running {
+			byHW[m.Hardware] = append(byHW[m.Hardware], m)
+		}
+	}
+	hws := make([]string, 0, len(byHW))
+	for hw := range byHW {
+		hws = append(hws, hw)
+	}
+	sort.Strings(hws)
+
+	var providers, kanban, queues, allowed []string
+	for _, hw := range hws {
+		providers = append(providers,
+			hw+":",
+			"  displayName: "+yamlStr(hw),
+			"  apiKeyEnv: "+o.APIKeyEnv,
+			"  api: openai-completions",
+			"  baseURL: "+yamlStr(o.BaseURL),
+			"  headers:",
+			"    x-tan-client: "+yamlStr(o.TanClient),
+			fmt.Sprintf("  streamIdleTimeoutMs: %d", o.StreamIdleTimeoutMs),
+			"  models:",
+		)
+		models := byHW[hw]
+		sort.Slice(models, func(i, j int) bool { return models[i].Name < models[j].Name })
+		for _, m := range models {
+			in := []string{"text"}
+			if m.Serving.Modalities != nil {
+				in = strs(m.Serving.Modalities.Input, in)
+			}
+			providers = append(providers,
+				"    - id: "+yamlStr(m.PublicID), // what goes on the wire: LiteLLM and take-a-number know this name
+				fmt.Sprintf("      contextWindow: %d", m.Serving.ContextTokens),
+				fmt.Sprintf("      maxTokens: %d", m.Serving.MaxOutputTokens),
+				"      input: [ "+strings.Join(in, ", ")+" ]",
+				// The Model records only that the engine can reason, not the effort levels its template accepts, and a wrong level is a silent no-op.
+				"      reasoningEfforts: false",
+			)
+			allowed = append(allowed, "- provider: "+yamlStr(hw), "  model: "+yamlStr(m.PublicID))
+		}
+		kanban = append(kanban, "- name: "+yamlStr(hw), "  tier: local")
+	}
+	for _, q := range cat.Queues {
+		if _, ok := byHW[q.ID]; ok {
+			queues = append(queues, "- provider: "+yamlStr(q.ID), "  queue: "+yamlStr(q.ID))
+		}
+	}
+	return map[string][]string{"providers": providers, "kanban-providers": kanban, "queues": queues, "allowed-models": allowed}
+}
+
+// yamlStr quotes a scalar only when it needs it (a model id has a slash, a provider may have spaces and parentheses).
+func yamlStr(s string) string {
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./", r)) }) < 0 {
+		return s
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
