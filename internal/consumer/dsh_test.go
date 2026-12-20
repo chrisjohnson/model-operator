@@ -96,6 +96,73 @@ func TestDshRefusesABrokenTemplate(t *testing.T) {
 	}
 }
 
+// The ACP profile's settings file: no kanban, so no kanban-providers marker pair.
+const dshAcpTemplate = `# acp header kept
+- id: llm-pi-ai
+  config:
+    providers:
+      # >>> render-dsh providers
+      # <<< render-dsh providers
+- id: take-a-number
+  config:
+    queues:
+      # >>> render-dsh queues
+      # <<< render-dsh queues
+- id: subagent-model-selection-settings
+  config:
+    allowedModels:
+      # >>> render-dsh allowed-models
+      # <<< render-dsh allowed-models
+`
+
+func TestDshBlocks(t *testing.T) {
+	acpBlocks := []string{"providers", "queues", "allowed-models"}
+
+	// empty Blocks is today's behaviour: every block required, and the full template renders
+	if _, err := Dsh(dshCatalog(), []byte(dshTemplate), DshOptions{BaseURL: "https://models.example/v1", APIKeyEnv: "KEY"}); err != nil {
+		t.Errorf("default (all blocks) on the full template: %v", err)
+	}
+	if _, err := Dsh(dshCatalog(), []byte(dshAcpTemplate), DshOptions{BaseURL: "https://models.example/v1", APIKeyEnv: "KEY"}); err == nil {
+		t.Errorf("default (all blocks) on a template without kanban-providers: want an error")
+	}
+
+	// subset: only the listed blocks are generated and required
+	raw, err := Dsh(dshCatalog(), []byte(dshAcpTemplate), DshOptions{BaseURL: "https://models.example/v1", APIKeyEnv: "KEY", Blocks: acpBlocks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "- id: mana-vault/default\n") {
+		t.Errorf("subset render dropped the providers block:\n%s", raw)
+	}
+
+	// a marker pair for a block outside the list is an error
+	extra := dshAcpTemplate + "- id: kanban\n  config:\n    providers:\n      # >>> render-dsh kanban-providers\n      # <<< render-dsh kanban-providers\n"
+	if _, err := Dsh(dshCatalog(), []byte(extra), DshOptions{Blocks: acpBlocks}); err == nil {
+		t.Errorf("subset with an unlisted marker pair: want an error")
+	}
+
+	// a listed block the template lacks is an error
+	short := "- id: llm-pi-ai\n  config:\n    providers:\n      # >>> render-dsh providers\n      # <<< render-dsh providers\n"
+	if _, err := Dsh(dshCatalog(), []byte(short), DshOptions{Blocks: acpBlocks}); err == nil {
+		t.Errorf("listed block missing from the template: want an error")
+	}
+
+	// an unknown name is an error naming the valid blocks
+	_, err = Dsh(dshCatalog(), []byte(dshTemplate), DshOptions{Blocks: []string{"providers", "nope"}})
+	if err == nil || !strings.Contains(err.Error(), "nope") || !strings.Contains(err.Error(), "kanban-providers") {
+		t.Errorf("unknown block name: want an error naming it and the valid blocks, got %v", err)
+	}
+
+	// rendering its own output again with the same subset changes nothing but the hash line
+	again, err := Dsh(dshCatalog(), raw, DshOptions{BaseURL: "https://models.example/v1", APIKeyEnv: "KEY", Blocks: acpBlocks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, rest, _ := strings.Cut(string(again), "\n"); !strings.HasSuffix(string(raw), rest) || strings.Count(string(again), DshHashPrefix) != 1 {
+		t.Errorf("subset render must be stable:\n%s", again)
+	}
+}
+
 func TestYamlStr(t *testing.T) {
 	for in, want := range map[string]string{"mana-vault/default": "mana-vault/default", "https://models.k/v1": "https://models.k/v1", "local-ai-machine (apu)": `"local-ai-machine (apu)"`, `a"b`: `"a\"b"`} {
 		if got := yamlStr(in); got != want {

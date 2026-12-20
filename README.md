@@ -13,7 +13,8 @@ reconcilers (placement, verified downloads, rollout that waits for verified file
 Also implemented and unit-tested: the three pull consumers (below). Not yet: download progress; the cluster-gitops app
 (`apps/models`); envtest / a cluster rehearsal (the CEL rules in the CRDs have never run against a real API server).
 
-## Consumers (all read the CRs from the Kubernetes API, read-only; each is a subcommand of the same image)
+## Consumers (all read the CRs from the Kubernetes API, read-only; each is a subcommand of the same image; `render-dsh` reads a
+template plus the same `kubectl` JSON on stdin)
 - `tan-sync`: builds one take-a-number queue per hardware (limit = `Hardware.spec.queue.limit` or the sum of its running
   models' slots; models = public ids and aliases) and POSTs it to `/api/set-limits` every resync. set-limits **removes any queue it
   is not given**, so queues the catalog does not manage are removed, except those named in `--keep` (hardware not on the operator yet).
@@ -26,8 +27,15 @@ Also implemented and unit-tested: the three pull consumers (below). Not yet: dow
 - `render-opencode`: `kubectl get hardware,models -n models -o json | model-operator render-opencode --output extra.json`, for
   `OPENCODE_CONFIG` (merges over the global config; checked on OpenCode 1.18.34, where a provider per hardware and a model id
   of `<hardware>/<name>` load with their limits and capabilities). With `--watch --output FILE` it keeps running (reads the API like the
-  other watchers, re-renders on any change and every `--resync`, rewrites FILE atomically only when the content changes): the T3 pod's
-  `opencode-render` sidecar uses it, with `--base-config` carrying over what the catalog does not manage.
+   other watchers, re-renders on any change and every `--resync`, rewrites FILE atomically only when the content changes): the T3 pod's
+   `opencode-render` sidecar uses it, with `--base-config` carrying over what the catalog does not manage.
+- `render-dsh`: writes dsh's settings file (`cordis.patch.yml`) from a template whose catalog-derived blocks sit between
+  `# >>> render-dsh <block>` marker pairs (blocks: `providers`, `kanban-providers`, `queues`, `allowed-models`); same input
+  (`kubectl get hardware,models -n models -o json` on stdin or `--input`) and `--watch` as `render-opencode`. `--blocks`
+  (comma-separated) renders only the named blocks and requires exactly those marker pairs in the template: for a second
+  template, dsh's ACP profile settings, which has no kanban and so no `kanban-providers` block, pass
+  `--blocks providers,queues,allowed-models`; a template carrying a block outside the list (or one that lacks a listed
+  block) is an error.
 
 ## Rehearsed in a sandbox (2026-12-17, `dev-modeltest`, deleted afterwards)
 A throwaway LiteLLM 1.113.5 + Postgres, take-a-number 0.9.2 (daemon and proxy) and the fake engine, with the two watchers reading a

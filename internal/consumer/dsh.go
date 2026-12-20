@@ -22,6 +22,10 @@ type DshOptions struct {
 	TanClient string
 	// StreamIdleTimeoutMs is how long dsh waits on a silent stream (a request queued behind a long generation needs the headroom).
 	StreamIdleTimeoutMs int
+	// Blocks restricts the render to these block names (the ones in the doc comment above); empty means all of them.
+	// A template for a restricted profile (dsh's ACP profile has no kanban, so no kanban-providers block) lists only
+	// its blocks: a marker pair for a block outside the list is an error, and a listed block the template lacks is too.
+	Blocks []string
 }
 
 // Dsh renders dsh's settings file from the catalog. dsh keeps every setting as a row in one YAML file (cordis.patch.yml) with `!!js` tags and long
@@ -47,7 +51,20 @@ func Dsh(cat Catalog, template []byte, o DshOptions) ([]byte, error) {
 	if o.TanClient == "" {
 		o.TanClient = "web"
 	}
+	sel, err := dshBlockSelection(o.Blocks)
+	if err != nil {
+		return nil, err
+	}
 	blocks := dshBlocks(cat, o)
+	if sel != nil {
+		picked := map[string][]string{}
+		for _, name := range dshBlockNames {
+			if sel[name] {
+				picked[name] = blocks[name]
+			}
+		}
+		blocks = picked
+	}
 	var out bytes.Buffer
 	// First line: the hash of the template this was rendered from, so a reader can tell a render of an older template from one of the current template.
 	sum := sha256.Sum256(template)
@@ -63,7 +80,10 @@ func Dsh(cat Catalog, template []byte, o DshOptions) ([]byte, error) {
 			open = strings.TrimSpace(strings.TrimPrefix(t, "# >>> render-dsh "))
 			gen, ok := blocks[open]
 			if !ok {
-				return nil, fmt.Errorf("unknown render-dsh block %q", open)
+				if !knownDshBlock(open) {
+					return nil, fmt.Errorf("unknown render-dsh block %q (valid blocks: %s)", open, strings.Join(dshBlockNames, ", "))
+				}
+				return nil, fmt.Errorf("render-dsh block %q is not in the selected blocks (%s)", open, strings.Join(o.Blocks, ", "))
 			}
 			if seen[open] {
 				return nil, fmt.Errorf("render-dsh block %q appears twice", open)
@@ -99,6 +119,37 @@ func Dsh(cat Catalog, template []byte, o DshOptions) ([]byte, error) {
 		}
 	}
 	return out.Bytes(), nil
+}
+
+// dshBlockNames are the blocks a template may carry, in a stable order (error messages list them in this order).
+var dshBlockNames = []string{"providers", "kanban-providers", "queues", "allowed-models"}
+
+func knownDshBlock(name string) bool {
+	for _, n := range dshBlockNames {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// dshBlockSelection validates a requested subset of block names. nil means "all of them" (no --blocks).
+func dshBlockSelection(list []string) (map[string]bool, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	sel := map[string]bool{}
+	for _, n := range list {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			return nil, fmt.Errorf("empty render-dsh block name (valid blocks: %s)", strings.Join(dshBlockNames, ", "))
+		}
+		if !knownDshBlock(n) {
+			return nil, fmt.Errorf("unknown render-dsh block %q (valid blocks: %s)", n, strings.Join(dshBlockNames, ", "))
+		}
+		sel[n] = true
+	}
+	return sel, nil
 }
 
 // dshBlocks are the generated lines of each block, relative to the marker's indentation.

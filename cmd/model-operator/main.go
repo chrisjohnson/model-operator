@@ -257,6 +257,7 @@ func runRenderDsh(args []string) error {
 	baseURL := fs.String("base-url", "https://models.k.johnsonlab.dev/v1", "the queue-gated OpenAI-compatible endpoint")
 	keyEnv := fs.String("api-key-env", "LOCAL_AI_MACHINE_API_KEY", "environment variable that holds the key")
 	tanClient := fs.String("tan-client", "web", "the x-tan-client header: dsh's self-identity at the take-a-number proxy")
+	blocks := fs.String("blocks", "", "comma-separated blocks to render, e.g. providers,queues,allowed-models (default: all; a template for a partial profile like dsh's ACP profile, which has no kanban, lists only the blocks it carries)")
 	watch := fs.Bool("watch", false, "keep running: re-render into --output whenever a Hardware or Model changes and every --resync (reads the API; needs --output)")
 	namespace := fs.String("namespace", "models", "namespace of the Hardware and Model objects (--watch)")
 	resync := fs.Duration("resync", 60*time.Second, "re-render this often (--watch)")
@@ -275,7 +276,11 @@ func runRenderDsh(args []string) error {
 		if err != nil {
 			return nil, err
 		}
-		return consumer.Dsh(cat, tpl, consumer.DshOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv, TanClient: *tanClient})
+		var blockList []string
+		if *blocks != "" {
+			blockList = strings.Split(*blocks, ",")
+		}
+		return consumer.Dsh(cat, tpl, consumer.DshOptions{BaseURL: *baseURL, APIKeyEnv: *keyEnv, TanClient: *tanClient, Blocks: blockList})
 	}
 	if *watch {
 		if *output == "-" {
