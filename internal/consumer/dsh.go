@@ -42,8 +42,14 @@ type DshOptions struct {
 //	kanban-providers kanban.providers list items: {name: <hardware>, tier: local}
 //	queues           take-a-number queues list items: {provider: <hardware>, queue: <queue id>}
 //	allowed-models   subagent-model-selection-settings.allowedModels list items
+//	default-model    the agent-default-model row's provider/model, from PickModel (the owner's pick rule:
+//	                 one available model -> it; several -> the lowest active-param count)
+//	acp-route        the ACP profile's acp row's provider/model: the same pick
 //
-// Which model plays which role (kanban.roles, model-switch routes, the default model) is a choice, not a catalog fact: it stays in the template.
+// Which model plays which role (kanban.roles, model-switch routes) is a choice, not a catalog fact: it stays
+// in the template. The default model is the one exception (owner, 2026-12-21): it follows the catalog through
+// PickModel, so the default-model and acp-route blocks fail the render — and the renderer keeps the previous
+// file — when no model is available to pick.
 func Dsh(cat Catalog, template []byte, o DshOptions) ([]byte, error) {
 	if o.StreamIdleTimeoutMs == 0 {
 		o.StreamIdleTimeoutMs = 900000
@@ -55,7 +61,10 @@ func Dsh(cat Catalog, template []byte, o DshOptions) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	blocks := dshBlocks(cat, o)
+	blocks, err := dshBlocks(cat, o)
+	if err != nil {
+		return nil, err
+	}
 	if sel != nil {
 		picked := map[string][]string{}
 		for _, name := range dshBlockNames {
@@ -122,7 +131,7 @@ func Dsh(cat Catalog, template []byte, o DshOptions) ([]byte, error) {
 }
 
 // dshBlockNames are the blocks a template may carry, in a stable order (error messages list them in this order).
-var dshBlockNames = []string{"providers", "kanban-providers", "queues", "allowed-models"}
+var dshBlockNames = []string{"providers", "kanban-providers", "queues", "allowed-models", "default-model", "acp-route"}
 
 func knownDshBlock(name string) bool {
 	for _, n := range dshBlockNames {
@@ -152,8 +161,10 @@ func dshBlockSelection(list []string) (map[string]bool, error) {
 	return sel, nil
 }
 
-// dshBlocks are the generated lines of each block, relative to the marker's indentation.
-func dshBlocks(cat Catalog, o DshOptions) map[string][]string {
+// dshBlocks are the generated lines of each block, relative to the marker's indentation. The two pick blocks
+// (default-model, acp-route) are only generated when the render needs one of them; a needed pick with no
+// available model is an error, so the renderer keeps the previous file instead of writing a row without values.
+func dshBlocks(cat Catalog, o DshOptions) (map[string][]string, error) {
 	byHW := map[string][]Model{}
 	for _, m := range cat.Models {
 		if m.Running {
@@ -203,7 +214,30 @@ func dshBlocks(cat Catalog, o DshOptions) map[string][]string {
 			queues = append(queues, "- provider: "+yamlStr(q.ID), "  queue: "+yamlStr(q.ID))
 		}
 	}
-	return map[string][]string{"providers": providers, "kanban-providers": kanban, "queues": queues, "allowed-models": allowed}
+	out := map[string][]string{"providers": providers, "kanban-providers": kanban, "queues": queues, "allowed-models": allowed}
+	if dshWants(o, "default-model") || dshWants(o, "acp-route") {
+		def, ok := PickModel(cat)
+		if !ok {
+			return nil, fmt.Errorf("no model is both Running and ready: the pick rule (one available -> it; several -> lowest active-param count) has nothing to pick, refusing to render the default-model/acp-route blocks without values")
+		}
+		pick := []string{"provider: " + yamlStr(def.Hardware), "model: " + yamlStr(def.PublicID)}
+		out["default-model"] = pick
+		out["acp-route"] = pick
+	}
+	return out, nil
+}
+
+// dshWants: is this block needed — an empty Blocks list means all of them.
+func dshWants(o DshOptions, name string) bool {
+	if len(o.Blocks) == 0 {
+		return true
+	}
+	for _, b := range o.Blocks {
+		if b == name {
+			return true
+		}
+	}
+	return false
 }
 
 // yamlStr quotes a scalar only when it needs it (a model id has a slash, a provider may have spaces and parentheses).

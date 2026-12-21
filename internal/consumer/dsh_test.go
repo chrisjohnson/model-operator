@@ -41,6 +41,18 @@ const dshTemplate = `# header kept
       # <<< render-dsh allowed-models
       - provider: cloud
         model: deepseek-flash
+- id: agent-default-model
+  config:
+    # >>> render-dsh default-model
+    provider: stale
+    model: stale/model
+    # <<< render-dsh default-model
+- id: acp
+  config:
+    # >>> render-dsh acp-route
+    provider: stale
+    model: stale/model
+    # <<< render-dsh acp-route
 `
 
 func dshCatalog() Catalog {
@@ -168,5 +180,57 @@ func TestYamlStr(t *testing.T) {
 		if got := yamlStr(in); got != want {
 			t.Errorf("yamlStr(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// The pick blocks (default-model, acp-route): a template carrying only them, for the block-subset tests.
+const dshPickTemplate = `- id: agent-default-model
+  config:
+    # >>> render-dsh default-model
+    provider: stale
+    model: stale/model
+    # <<< render-dsh default-model
+- id: acp
+  config:
+    # >>> render-dsh acp-route
+    provider: stale
+    model: stale/model
+    # <<< render-dsh acp-route
+`
+
+func TestDshPickBlocks(t *testing.T) {
+	// the full template, all blocks: the pick rows carry the picked model (dshCatalog: mana-vault is the
+	// only Running+ready one), replacing the stale fallbacks
+	raw, err := Dsh(dshCatalog(), []byte(dshTemplate), DshOptions{BaseURL: "https://models.example/v1", APIKeyEnv: "KEY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	if !strings.Contains(got, "    provider: mana-vault\n    model: mana-vault/default\n") {
+		t.Errorf("the pick rows did not render the pick:\n%s", got)
+	}
+	if strings.Contains(got, "stale") {
+		t.Errorf("stale fallback content survived:\n%s", got)
+	}
+
+	// the ACP profile's subset carries both pick blocks and renders
+	raw, err = Dsh(dshCatalog(), []byte(dshPickTemplate), DshOptions{Blocks: []string{"default-model", "acp-route"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "    provider: mana-vault\n    model: mana-vault/default\n") {
+		t.Errorf("subset render dropped the pick blocks:\n%s", raw)
+	}
+
+	// no model available to pick: an error, so the renderer keeps the previous file
+	none := Build(nil, []v1alpha1.Model{mdl("mana-vault", "default", 2, v1alpha1.StateStopped, false)})
+	if _, err := Dsh(none, []byte(dshPickTemplate), DshOptions{Blocks: []string{"default-model", "acp-route"}}); err == nil {
+		t.Error("want an error when no model is available to pick")
+	}
+
+	// a render that needs no pick does not require one: the providers-only subset renders on the same catalog
+	only := "- id: x\n  config:\n    # >>> render-dsh providers\n    # <<< render-dsh providers\n"
+	if _, err := Dsh(none, []byte(only), DshOptions{Blocks: []string{"providers"}}); err != nil {
+		t.Errorf("a render that needs no pick must not require one: %v", err)
 	}
 }

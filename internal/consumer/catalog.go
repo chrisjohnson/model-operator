@@ -19,6 +19,9 @@ type Model struct {
 	Endpoint   string
 	Aliases    []string
 	Serving    v1alpha1.ServingSpec
+	// Info is the descriptive spec.info (shorthand name, parameter counts, quantisation); nil when unset.
+	// PickModel ranks models on its parameter counts.
+	Info *v1alpha1.ModelInfo
 	// Ready is the controller's verdict: the engine is serving right now.
 	Ready bool
 	// Running is false for a Stopped model.
@@ -64,7 +67,7 @@ func Build(hw []v1alpha1.Hardware, models []v1alpha1.Model) Catalog {
 		cm := Model{
 			PublicID: m.PublicID(), Hardware: m.Spec.Hardware, Name: m.Spec.Name, ServedName: m.ServedName(),
 			Endpoint: workloadEndpoint(&m), Aliases: append([]string(nil), m.Spec.Aliases...), Serving: m.Spec.Serving,
-			Ready: m.Status.Ready, Running: m.Spec.State != v1alpha1.StateStopped,
+			Info: m.Spec.Info, Ready: m.Status.Ready, Running: m.Spec.State != v1alpha1.StateStopped,
 		}
 		if m.Status.Endpoint != "" {
 			cm.Endpoint = m.Status.Endpoint
