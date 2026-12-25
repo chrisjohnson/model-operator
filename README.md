@@ -18,6 +18,10 @@ template plus the same `kubectl` JSON on stdin)
 - `tan-sync`: builds one take-a-number queue per hardware (limit = `Hardware.spec.queue.limit` or the sum of its running
   models' slots; models = public ids and aliases) and POSTs it to `/api/set-limits` every resync. set-limits **removes any queue it
   is not given**, so queues the catalog does not manage are removed, except those named in `--keep` (hardware not on the operator yet).
+  `--router <id>` (repeatable) also publishes router aliases in the same payload: each gets `policy {"type":"alternate",
+  "ttlMinutes": <n>}` over the public ids of every running model (the same set that gets queue entries, no aliases), and the
+  `routers` key is omitted when no `--router` is given or fewer than 2 models are running, so the daemon keeps whatever
+  routers it had. `--router-ttl-minutes <n>` (default 30) sets the policy TTL.
 - `litellm-sync`: creates, updates and deletes LiteLLM rows (`model_info.managed_by = model-operator`; one row per public id and alias).
   A model is registered when it first becomes ready and keeps its row through restarts; Stopped or deleted removes it. Rows it does
   not own are never touched unless named in `--adopt` (how a legacy role such as `medium-dense` is taken over) or `--retire` (deleted
