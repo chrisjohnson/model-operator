@@ -21,17 +21,65 @@ type TANQueue struct {
 	Models    []string `json:"models,omitempty"`
 }
 
+// TANRouterPolicy is a router's selection policy; today the daemon understands "alternate" (rotate between the
+// candidate models, re-resolving every TTLMinutes).
+type TANRouterPolicy struct {
+	Type       string `json:"type"`
+	TTLMinutes int    `json:"ttlMinutes"`
+}
+
+// TANRouter is one entry of a set-limits payload's optional "routers" list: a router alias the daemon resolves to
+// one of Models at admission time. A set-limits body without "routers" keeps the daemon's existing routers (same
+// semantics as a queues entry omitting models).
+type TANRouter struct {
+	ID     string          `json:"id"`
+	Models []string        `json:"models"`
+	Policy TANRouterPolicy `json:"policy"`
+}
+
+// RouterSpec is one --router flag: a router alias and the policy TTL, in minutes.
+type RouterSpec struct {
+	ID         string
+	TTLMinutes int
+}
+
 // TANPayload is the body of POST /api/set-limits.
 type TANPayload struct {
 	Queues []TANQueue `json:"queues"`
+	// Routers is omitted entirely when no --router flag is given: the daemon keeps whatever routers it had.
+	Routers []TANRouter `json:"routers,omitempty"`
+}
+
+// TANRouters builds the routers list for a catalog. Every router gets the same candidates: the public ids of every
+// running model — exactly the set that gets queue entries today, public ids only, no aliases. Fewer than 2 candidates
+// means there is nothing to route between, so no routers key at all.
+func TANRouters(cat Catalog, specs []RouterSpec) []TANRouter {
+	var cands []string
+	for _, m := range cat.Models { // cat.Models is sorted by public id
+		if m.Running {
+			cands = append(cands, m.PublicID)
+		}
+	}
+	if len(cands) < 2 {
+		return nil
+	}
+	var out []TANRouter
+	for _, s := range specs {
+		if s.ID == "" {
+			continue
+		}
+		out = append(out, TANRouter{ID: s.ID, Models: cands, Policy: TANRouterPolicy{Type: "alternate", TTLMinutes: s.TTLMinutes}})
+	}
+	return out
 }
 
 // TANPlan builds the payload. The catalog is the authority: a queue take-a-number has that no running model maps to
 // (hardware that serves nothing now, or a retired one) is left out, and set-limits REMOVES any queue it is not given.
 // Only the queues named in keep (hardware not on the operator yet, such as strix-apu) are sent back unchanged, as
 // limits-only entries.
-func TANPlan(cat Catalog, existing map[string]TANQueue, keep []string) TANPayload {
+func TANPlan(cat Catalog, existing map[string]TANQueue, keep []string, routers []TANRouter) TANPayload {
 	var p TANPayload
+	p.Routers = routers
 	managed := map[string]bool{}
 	for _, q := range cat.Queues {
 		managed[q.ID] = true
@@ -138,7 +186,7 @@ func (t *TAN) Apply(ctx context.Context, p TANPayload) error {
 }
 
 // SyncTAN applies the catalog. An empty catalog changes nothing (the watcher's safety rule: never act on "nothing").
-func SyncTAN(ctx context.Context, t *TAN, cat Catalog, keep []string) (bool, error) {
+func SyncTAN(ctx context.Context, t *TAN, cat Catalog, keep []string, routers []TANRouter) (bool, error) {
 	if len(cat.Queues) == 0 {
 		return false, nil
 	}
@@ -146,5 +194,5 @@ func SyncTAN(ctx context.Context, t *TAN, cat Catalog, keep []string) (bool, err
 	if err != nil {
 		return false, err
 	}
-	return true, t.Apply(ctx, TANPlan(cat, existing, keep))
+	return true, t.Apply(ctx, TANPlan(cat, existing, keep, routers))
 }

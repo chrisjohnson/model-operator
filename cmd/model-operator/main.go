@@ -118,6 +118,9 @@ func runTANSync(args []string) error {
 	url := fs.String("tan-url", "http://take-a-number.take-a-number.svc:4100", "take-a-number daemon (dashboard/API port)")
 	resync := fs.Duration("resync", 30*time.Second, "re-apply this often (repairs a take-a-number restart)")
 	keep := fs.String("keep", "", "comma-separated queues take-a-number has that no Model maps to but must stay (hardware not on the operator yet); every other queue without a running model is removed")
+	var routers repeatFlag
+	fs.Var(&routers, "router", "router alias to publish in the set-limits payload (repeatable; default none: no `routers` key, the daemon keeps its routers). Each router routes between the public ids of every running model, and is omitted when fewer than 2 are running")
+	routerTTL := fs.Int("router-ttl-minutes", 30, "TTL, in minutes, of a --router's alternate policy")
 	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
 	file := fs.String("catalog-file", "", "read `kubectl get hardware,models -o json` from this file instead of the API (sandbox, dry run)")
 	if err := fs.Parse(args); err != nil {
@@ -126,7 +129,11 @@ func runTANSync(args []string) error {
 	ctrl.SetLogger(zap.New())
 	tan := &consumer.TAN{BaseURL: *url}
 	apply := func(ctx context.Context, cat consumer.Catalog) error {
-		_, err := consumer.SyncTAN(ctx, tan, cat, splitList(*keep))
+		var specs []consumer.RouterSpec
+		for _, id := range routers {
+			specs = append(specs, consumer.RouterSpec{ID: id, TTLMinutes: *routerTTL})
+		}
+		_, err := consumer.SyncTAN(ctx, tan, cat, splitList(*keep), consumer.TANRouters(cat, specs))
 		return err
 	}
 	if *file != "" {
@@ -134,6 +141,12 @@ func runTANSync(args []string) error {
 	}
 	return consumer.Watch(ctrl.SetupSignalHandler(), "tan-sync", *namespace, *resync, *metrics, apply)
 }
+
+// repeatFlag collects a flag that may be given more than once (Go's flag package has no repeatable string).
+type repeatFlag []string
+
+func (r *repeatFlag) String() string     { return strings.Join(*r, ",") }
+func (r *repeatFlag) Set(v string) error { *r = append(*r, v); return nil }
 
 func runLiteLLMSync(args []string) error {
 	fs := flag.NewFlagSet("litellm-sync", flag.ContinueOnError)
