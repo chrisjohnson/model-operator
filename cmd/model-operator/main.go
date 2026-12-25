@@ -145,6 +145,7 @@ func runLiteLLMSync(args []string) error {
 	resync := fs.Duration("resync", 30*time.Second, "re-apply this often")
 	metrics := fs.String("metrics-bind-address", ":8080", "metrics listen address")
 	file := fs.String("catalog-file", "", "read `kubectl get hardware,models -o json` from this file instead of the API (sandbox, dry run)")
+	keyModels := fs.String("key-models", "off", "policy for virtual keys' allowed-models lists: off leaves them alone; all gives every key an empty list (LiteLLM reads that as every model), so a key never 403s when the catalog swaps models under it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -159,6 +160,24 @@ func runLiteLLMSync(args []string) error {
 		a, err := consumer.SyncLiteLLM(ctx, l, cat, names, retired)
 		if len(a.Create)+len(a.Update)+len(a.Delete) > 0 || len(a.Conflicts) > 0 {
 			ctrl.Log.Info("litellm", "created", len(a.Create), "updated", len(a.Update), "deleted", len(a.Delete), "conflicts", a.Conflicts)
+		}
+		if err != nil {
+			return err
+		}
+		keys, err := consumer.SyncKeys(ctx, l, *keyModels)
+		if err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			who := make([]string, len(keys))
+			for i, k := range keys {
+				if k.Alias != "" {
+					who[i] = k.Alias
+				} else {
+					who[i] = k.Token
+				}
+			}
+			ctrl.Log.Info("litellm keys", "unrestricted", who)
 		}
 		return err
 	}

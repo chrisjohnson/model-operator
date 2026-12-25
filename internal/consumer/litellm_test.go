@@ -3,9 +3,11 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -134,5 +136,140 @@ func TestSyncLiteLLMEndToEnd(t *testing.T) {
 	// a wrong key is an error, not silence
 	if _, err := SyncLiteLLM(context.Background(), &LiteLLM{BaseURL: srv.URL, Key: "bad"}, cat, nil, nil); err == nil {
 		t.Error("expected an auth error")
+	}
+}
+
+type fakeKeyLiteLLM struct {
+	mu      sync.Mutex
+	keys    []map[string]any
+	updates []map[string]any
+	calls   []string
+}
+
+func (f *fakeKeyLiteLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer k" {
+		http.Error(w, "no", http.StatusUnauthorized)
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/key/list":
+		if r.URL.Query().Get("return_full_object") != "true" {
+			http.Error(w, "the fake only answers full objects", http.StatusBadRequest)
+			return
+		}
+		page := 1
+		if p, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil {
+			page = p
+		}
+		size := 100
+		if s, err := strconv.Atoi(r.URL.Query().Get("size")); err == nil && s > 0 {
+			size = s
+		}
+		start := (page - 1) * size
+		end := min(start+size, len(f.keys))
+		if start > len(f.keys) {
+			start = len(f.keys)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys":         f.keys[start:end],
+			"total_count":  len(f.keys),
+			"current_page": page,
+			"total_pages":  (len(f.keys) + size - 1) / size,
+		})
+	case r.Method == http.MethodPost && r.URL.Path == "/key/update":
+		var b map[string]any
+		_ = json.Unmarshal(body, &b)
+		f.updates = append(f.updates, b)
+		// apply the merge patch to the stored key, like the real endpoint
+		for _, row := range f.keys {
+			if row["token"] == b["key"] {
+				if m, ok := b["models"].([]any); ok {
+					var models []string
+					for _, v := range m {
+						s, _ := v.(string)
+						models = append(models, s)
+					}
+					row["models"] = models
+				}
+			}
+		}
+		io.WriteString(w, "{}")
+	default:
+		io.WriteString(w, "{}")
+	}
+}
+
+func TestPlanKeys(t *testing.T) {
+	keys := []Key{
+		{Token: "t1", Alias: "dsh", Models: []string{"mana-vault/default", "deepseek-flash"}},
+		{Token: "t2", Alias: "open", Models: nil},
+		{Token: "t3", Alias: "empty", Models: []string{}},
+	}
+	if got := PlanKeys(keys, KeyPolicyOff); len(got) != 0 {
+		t.Errorf("off must plan nothing: %+v", got)
+	}
+	got := PlanKeys(keys, KeyPolicyAll)
+	if len(got) != 1 || got[0].Alias != "dsh" {
+		t.Errorf("only the restricted key needs a write: %+v", got)
+	}
+}
+
+func TestSyncKeysEndToEnd(t *testing.T) {
+	f := &fakeKeyLiteLLM{keys: []map[string]any{
+		{"token": "t1", "key_alias": "dsh", "models": []string{"mana-vault/default", "deepseek-flash"}},
+		{"token": "t2", "key_alias": "t3code-agent", "models": nil},
+	}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	l := &LiteLLM{BaseURL: srv.URL, Key: "k"}
+
+	// off: not even a read
+	f.calls = nil
+	if got, err := SyncKeys(context.Background(), l, KeyPolicyOff); err != nil || len(got) != 0 || len(f.calls) != 0 {
+		t.Fatalf("off must do nothing, not even read: %v %+v %v", err, got, f.calls)
+	}
+	// all: the restricted key is cleared, the unrestricted one is left alone
+	got, err := SyncKeys(context.Background(), l, KeyPolicyAll)
+	if err != nil || len(got) != 1 || got[0].Alias != "dsh" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	if len(f.updates) != 1 || f.updates[0]["key"] != "t1" {
+		t.Fatalf("updates = %+v", f.updates)
+	}
+	if models, ok := f.updates[0]["models"].([]any); !ok || len(models) != 0 {
+		t.Fatalf("the update must carry an empty model list: %+v", f.updates[0])
+	}
+	// idempotent: the cleared key reads back unrestricted, so the next pass writes nothing
+	f.calls, f.updates = nil, nil
+	if got, err := SyncKeys(context.Background(), l, KeyPolicyAll); err != nil || len(got) != 0 || len(f.updates) != 0 {
+		t.Fatalf("not idempotent: %v %+v %+v", err, got, f.updates)
+	}
+	if len(f.calls) != 1 || f.calls[0] != "GET /key/list" {
+		t.Errorf("calls = %v", f.calls)
+	}
+	// an unknown policy is an error, not silence
+	if _, err := SyncKeys(context.Background(), l, "whatever"); err == nil {
+		t.Error("expected an error for an unknown policy")
+	}
+}
+
+func TestListKeysPages(t *testing.T) {
+	var keys []map[string]any
+	for i := 0; i < 150; i++ {
+		keys = append(keys, map[string]any{"token": fmt.Sprintf("t%d", i), "key_alias": fmt.Sprintf("k%d", i)})
+	}
+	f := &fakeKeyLiteLLM{keys: keys}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	got, err := (&LiteLLM{BaseURL: srv.URL, Key: "k"}).ListKeys(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 150 || got[149].Alias != "k149" {
+		t.Fatalf("got %d keys, last = %+v", len(got), got[len(got)-1])
 	}
 }
