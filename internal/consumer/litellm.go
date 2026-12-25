@@ -290,3 +290,102 @@ func SyncLiteLLM(ctx context.Context, l *LiteLLM, cat Catalog, adopt, retire []s
 	}
 	return a, nil
 }
+
+// Key is one LiteLLM virtual key, as far as the operator cares.
+type Key struct {
+	Token  string   // the row's identity (key_hash): /key/update takes it as `key` and re-hashes only values starting with sk-
+	Alias  string   // key_alias
+	Models []string // the allowed-models list; empty or absent means every model (LiteLLM's check_model_access_helper)
+}
+
+// ListKeys returns every virtual key (GET /key/list, paged at 100; with the admin key it sees all
+// of them). return_full_object is required: without it the endpoint answers with bare token
+// strings, and the alias and the model list are what the policy works on.
+func (l *LiteLLM) ListKeys(ctx context.Context) ([]Key, error) {
+	var out []Key
+	for page := 1; page <= 100; page++ {
+		var resp struct {
+			Keys []struct {
+				Token   string   `json:"token"`
+				KeyHash string   `json:"key_hash"`
+				Alias   string   `json:"key_alias"`
+				Models  []string `json:"models"`
+			} `json:"keys"`
+			TotalCount int `json:"total_count"`
+			TotalPages int `json:"total_pages"`
+		}
+		path := fmt.Sprintf("/key/list?page=%d&size=100&return_full_object=true", page)
+		if err := l.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+			return nil, err
+		}
+		for _, k := range resp.Keys {
+			tok := k.Token
+			if tok == "" {
+				tok = k.KeyHash
+			}
+			out = append(out, Key{Token: tok, Alias: k.Alias, Models: k.Models})
+		}
+		if len(resp.Keys) == 0 || page >= resp.TotalPages {
+			break
+		}
+	}
+	return out, nil
+}
+
+// UpdateKeyModels sets a key's allowed models. POST /key/update is a merge patch: a field left
+// out keeps its stored value, so this changes nothing but the model list.
+func (l *LiteLLM) UpdateKeyModels(ctx context.Context, k Key, models []string) error {
+	return l.do(ctx, http.MethodPost, "/key/update", map[string]any{"key": k.Token, "models": models}, nil)
+}
+
+// The key policies litellm-sync knows. off (the default) leaves the keys alone; all gives every
+// virtual key an empty model list, which LiteLLM reads as "every model".
+const (
+	KeyPolicyOff = "off"
+	KeyPolicyAll = "all"
+)
+
+// PlanKeys returns the keys whose stored model list is not yet what the policy wants. With the
+// all policy that is every key with a non-empty list: an empty or absent list already grants
+// every model (check_model_access_helper: len(models)==0 or "*" means all access), so those are
+// left untouched and a pass over a healthy proxy writes nothing.
+func PlanKeys(keys []Key, policy string) []Key {
+	if policy != KeyPolicyAll {
+		return nil
+	}
+	var out []Key
+	for _, k := range keys {
+		if len(k.Models) > 0 {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// SyncKeys applies the key policy. It needs no catalog, so it runs on every watcher pass and
+// repairs a key that was restricted by hand or by a one-off Job: a key whose list names models
+// that have since been retired 403s on every call (key_model_access_denied) the moment the
+// catalog swaps models under it — which is what took dsh's key down when mana-vault/default was
+// retired. With the all policy every key ends up unrestricted, so no future model swap can
+// stale it again.
+func SyncKeys(ctx context.Context, l *LiteLLM, policy string) ([]Key, error) {
+	switch policy {
+	case KeyPolicyOff, "":
+		return nil, nil
+	case KeyPolicyAll:
+	default:
+		return nil, fmt.Errorf("unknown key policy %q (off, all)", policy)
+	}
+	keys, err := l.ListKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var updated []Key
+	for _, k := range PlanKeys(keys, policy) {
+		if err := l.UpdateKeyModels(ctx, k, []string{}); err != nil {
+			return updated, err
+		}
+		updated = append(updated, k)
+	}
+	return updated, nil
+}
